@@ -221,3 +221,25 @@ __marimo__/
 
 # Streamlit
 .streamlit/secrets.toml
+
+# DPM-Diff local data, weights and private records
+/.local/
+/datasets/
+/runs/
+__pycache__/
+*.py[cod]
+*.so
+*.pyd
+*.dll
+*.model
+*.pt
+*.pth
+*.ckpt
+*.npy
+*.npz
+*.log
+*.jsonl
+/build/
+/dist/
+*.egg-info/
+.venv/

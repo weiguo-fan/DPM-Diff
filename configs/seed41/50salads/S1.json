@@ -1,0 +1,128 @@
+{
+  "root_data_dir": "datasets",
+  "dataset_name": "50salads",
+  "sample_rate": 8,
+  "temporal_aug": true,
+  "encoder_params": {
+    "use_instance_norm": false,
+    "num_layers": 6,
+    "num_f_maps": 64,
+    "input_dim": 2048,
+    "kernel_size": 5,
+    "normal_dropout_rate": 0.5,
+    "channel_dropout_rate": 0.5,
+    "temporal_dropout_rate": 0.5,
+    "feature_layer_indices": [
+      3,
+      5
+    ],
+    "mamba_d_state": 16,
+    "mamba_d_conv": 4,
+    "mamba_expand": 1,
+    "mamba_share_across_layers": false,
+    "mamba_fusion_type": "concat_linear",
+    "mamba_local_frontend": "multiscale_dilated_depthwise",
+    "mamba_mode": "residual_groupwise_ldf",
+    "mamba_group_count": 8,
+    "mamba_residual_ldf_enabled": true
+  },
+  "decoder_params": {
+    "num_layers": 8,
+    "num_f_maps": 24,
+    "time_emb_dim": 512,
+    "kernel_size": 7,
+    "dropout_rate": 0.1
+  },
+  "diffusion_params": {
+    "timesteps": 1000,
+    "sampling_timesteps": 25,
+    "ddim_sampling_eta": 1.0,
+    "snr_scale": 1.0,
+    "cond_types": [
+      "full",
+      "zero",
+      "boundary05-",
+      "segment=2",
+      "segment=2"
+    ],
+    "detach_decoder": false
+  },
+  "loss_weights": {
+    "encoder_ce_loss": 0.5,
+    "encoder_mse_loss": 0.1,
+    "encoder_boundary_loss": 0.0,
+    "decoder_ce_loss": 0.5,
+    "decoder_mse_loss": 0.1,
+    "decoder_boundary_loss": 0.1
+  },
+  "batch_size": 4,
+  "learning_rate": 0.0005,
+  "weight_decay": 1e-06,
+  "num_epochs": 5001,
+  "log_freq": 100,
+  "class_weighting": true,
+  "set_sampling_seed": true,
+  "boundary_smooth": 20,
+  "soft_label": null,
+  "log_train_results": false,
+  "postprocess": {
+    "type": "median",
+    "value": 30
+  },
+  "result_dir": "runs",
+  "random_seed": 41,
+  "reproducibility_mode": "deterministic_private_scan_regular_K7",
+  "ddim_rng_isolation": true,
+  "stability_repeat": true,
+  "repeat_of_protocol": "seed42_ddim_rng_isolated",
+  "split_id": 1,
+  "naming": "DP-MambaDiff-M1-StableBoundary-StrictMask-HeadLN-QKNorm-50Salads-FiveFold-Seed41-Host1Parallel4GPU-S1",
+  "deterministic_reproduction": true,
+  "patch_label_diffusion": {
+    "patch_size": 4,
+    "stride": 4,
+    "dilations": [
+      1,
+      1,
+      1,
+      2,
+      4,
+      8,
+      16,
+      32
+    ],
+    "boundary_sigma": 0.625,
+    "tail_weight": "real_length",
+    "majority": "frozen_P0_earliest_tie"
+  },
+  "mamba_decoder": {
+    "variant": "M1",
+    "layers": 4,
+    "dilations": [
+      1,
+      1,
+      2,
+      4
+    ],
+    "condition_dropout_shared": true
+  },
+  "deployment_gpu": 0,
+  "boundary_implementation": "fp32_logdomain_exclusive_complement_v1",
+  "head_norm": {
+    "channels": 24,
+    "eps": 1e-05,
+    "elementwise_affine": false
+  },
+  "decoder_ce": "original_weighted_hard_P4",
+  "expected_parameters": 1050566,
+  "summary_profile": "default",
+  "attention_mask_implementation": "strict_pre_softmax_v1",
+  "training_weights_loaded": false,
+  "qk_normalization": {
+    "type": "projected_QK_channel_LayerNorm",
+    "channels": 24,
+    "eps": 1e-05,
+    "elementwise_affine": false,
+    "retain_sqrt_d_scale": true
+  }
+}

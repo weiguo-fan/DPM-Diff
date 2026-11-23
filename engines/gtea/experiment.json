@@ -1,0 +1,5 @@
+{
+  "decoder_layers": 6,
+  "decoder_label_patch_size": 4,
+  "decoder_patch_boundary_sigma": 0.25
+}

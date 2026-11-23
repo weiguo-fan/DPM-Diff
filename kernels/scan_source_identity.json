@@ -1,0 +1,23 @@
+{
+  "source_sha256": {
+    "selective_scan_bwd_fp32_real.cu": "142e266e024f53f41c65f8f114fbc21b1d873a262a2e9743f9965ba069eda4e9",
+    "selective_scan_bwd_fp16_real.cu": "ce5a8f9bb9e485be8ca70fec63b084f908598f6a1cdd47d754290f2057ee2f61",
+    "uninitialized_copy.cuh": "80d81db2fe2c47d0e89b9b29643fda533ed065d2157d9a1c6a41a1078c057de6",
+    "static_switch.h": "1eb3ebf9f2f231be1bfad83ad15612031e24980336c0019f2d742bce599f704c",
+    "selective_scan.h": "fd82ff6ac520cc250ecae5fc01a948a7cba33e977dce2a6822064664759511a1",
+    "reverse_scan.cuh": "a257f066e80ba1c852b97416bf8ebf69b9f4d0d99c66110ea2cc8add7ba9170c",
+    "selective_scan_common.h": "8e2aea6743bde40e1b19ceda14093e05b18f1fb03ecf8c898943832bd0cc27f2",
+    "selective_scan_fwd_fp32.cu": "2ae10cb46816a25caa9711fd8b0aa9252763cda46f7f1765c11ca29bf57944b1",
+    "selective_scan.cpp": "2319b19dd52da0c6eb9ab6ab06059de2248044ea1f1c3c688e45576fdef0fb79",
+    "selective_scan_bwd_fp32_complex.cu": "9462ad461cde1bded09a0ef236ae4b070ccb7aadae61e27b78a3dc6e1a5a033d",
+    "selective_scan_fwd_kernel.cuh": "41a27bb414894e7959bf6cc7f5ef0595aa613af6585c412114af2165d30bcb71",
+    "selective_scan_bwd_fp16_complex.cu": "cf749e40690f9c2131cfe9b23ac42da4446bc747e6fd8f1aed45124d2cd5b74b",
+    "selective_scan_bwd_bf16_real.cu": "6c7c3d8fc74d46103f4cc05d273437f451945db5e92f0aba6c25dd7e8a4a59d1",
+    "selective_scan_fwd_fp16.cu": "f5b32ea6a10c755032e469754adbfbb554fab562eede31d33d99f746f5991a8c",
+    "selective_scan_bwd_kernel.cuh": "702ee19f5e84fe84179d59ad4a4ed618c89b66deb07a9e801b0c62113f9e124a",
+    "selective_scan_fwd_bf16.cu": "a3b0256715f39866274d9c9ef7e9791d2b22c71a5efd451c384ad8211ad2d7b6",
+    "selective_scan_bwd_bf16_complex.cu": "d3191c1308b455c4576938a656b26a9434bb35e06746077de0dcad262d92a6c9"
+  },
+  "changed_atomic_sites": 4,
+  "reason": "each expanded group has exactly one CTA writer; empty private gradients are fully assigned"
+}

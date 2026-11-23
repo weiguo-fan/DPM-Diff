@@ -1,0 +1,128 @@
+{
+  "naming": "DP-MambaDiff-Breakfast-D8-StableBoundary-StrictMask-HeadLN-QKNorm-FourFold-Seed42-Host1Parallel4GPU-S4",
+  "root_data_dir": "datasets",
+  "dataset_name": "breakfast",
+  "split_id": 4,
+  "sample_rate": 1,
+  "temporal_aug": true,
+  "encoder_params": {
+    "use_instance_norm": false,
+    "num_layers": 8,
+    "num_f_maps": 256,
+    "input_dim": 2048,
+    "kernel_size": 5,
+    "normal_dropout_rate": 0.5,
+    "channel_dropout_rate": 0.1,
+    "temporal_dropout_rate": 0.1,
+    "feature_layer_indices": [
+      3,
+      5,
+      7
+    ],
+    "mamba_d_state": 16,
+    "mamba_d_conv": 4,
+    "mamba_expand": 1,
+    "mamba_share_across_layers": false,
+    "mamba_fusion_type": "concat_linear",
+    "mamba_local_frontend": "multiscale_dilated_depthwise",
+    "mamba_mode": "residual_groupwise_ldf",
+    "mamba_group_count": 8,
+    "mamba_residual_ldf_enabled": true
+  },
+  "decoder_params": {
+    "num_layers": 8,
+    "num_f_maps": 128,
+    "time_emb_dim": 512,
+    "kernel_size": 5,
+    "dropout_rate": 0.1
+  },
+  "diffusion_params": {
+    "timesteps": 1000,
+    "sampling_timesteps": 25,
+    "ddim_sampling_eta": 1.0,
+    "snr_scale": 0.5,
+    "cond_types": [
+      "full",
+      "zero",
+      "boundary03-",
+      "segment=1",
+      "segment=1"
+    ],
+    "detach_decoder": false,
+    "decoder_actual_layers": 8
+  },
+  "loss_weights": {
+    "encoder_ce_loss": 0.5,
+    "encoder_mse_loss": 0.025,
+    "encoder_boundary_loss": 0.0,
+    "decoder_ce_loss": 0.5,
+    "decoder_mse_loss": 0.025,
+    "decoder_boundary_loss": 0.1
+  },
+  "batch_size": 4,
+  "learning_rate": 0.0001,
+  "weight_decay": 0,
+  "num_epochs": 1001,
+  "log_freq": 20,
+  "class_weighting": true,
+  "set_sampling_seed": true,
+  "boundary_smooth": 3,
+  "soft_label": 4,
+  "log_train_results": false,
+  "postprocess": {
+    "type": "median",
+    "value": 15
+  },
+  "result_dir": "runs",
+  "random_seed": 42,
+  "deterministic_reproduction": true,
+  "reproducibility_mode": "deterministic",
+  "ddim_rng_isolation": true,
+  "summary_profile": "default",
+  "model_description": "Breakfast E256L8 P8S4 GRN; D128L6 parallel MambaCA P4; FrameGaussian4 soft CE",
+  "decoder_patch_boundary_sigma": 0.75,
+  "actual_decoder_layers": 8,
+  "initialization_decoder_layers": 8,
+  "decoder_class_weight": false,
+  "boundary_implementation": "fp32_logdomain_exclusive_complement_v1",
+  "health_monitor": true,
+  "deployment_gpu": 3,
+  "expected_parameters": 10609504,
+  "decoder_ce_supervision": "frame_gaussian4_valid_P4_pool_unweighted",
+  "mamba_decoder": {
+    "layers": 8,
+    "dilations": [
+      1,
+      1,
+      2,
+      4,
+      8,
+      16,
+      32,
+      64
+    ],
+    "initialization_seeds": [
+      420230,
+      420231,
+      420232,
+      420233,
+      420234,
+      420235,
+      420236,
+      420237
+    ]
+  },
+  "training_weights_loaded": false,
+  "attention_mask_implementation": "strict_pre_softmax_v1",
+  "head_norm": {
+    "channels": 128,
+    "eps": 1e-05,
+    "elementwise_affine": false
+  },
+  "qk_normalization": {
+    "channels": 128,
+    "eps": 1e-05,
+    "elementwise_affine": false,
+    "retain_sqrt_d_scale": true
+  }
+}

@@ -1,0 +1,20 @@
+{
+  "50salads": {
+    "python": "3.10.20",
+    "torch": "2.1.2+cu121",
+    "cuda": "12.1",
+    "abi": false
+  },
+  "gtea": {
+    "python": "3.10.20",
+    "torch": "2.1.2+cu121",
+    "cuda": "12.1",
+    "abi": false
+  },
+  "breakfast": {
+    "python": "3.10.20",
+    "torch": "2.1.2+cu121",
+    "cuda": "12.1",
+    "abi": false
+  }
+}
