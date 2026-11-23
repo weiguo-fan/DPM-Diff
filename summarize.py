@@ -1,4 +1,4 @@
-"""Fold aggregation from archived metadata or formal training log files."""
+"""Summarize cross-validation results from checkpoint metadata or training logs."""
 import argparse
 import json
 from pathlib import Path

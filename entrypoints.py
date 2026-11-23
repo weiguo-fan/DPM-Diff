@@ -1,4 +1,4 @@
-"""Portable dispatch for the three frozen formal experiment implementations."""
+"""Configuration and checkpoint selection for training and evaluation."""
 import argparse
 import hashlib
 import json

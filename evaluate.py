@@ -1,4 +1,4 @@
-"""Use the official Trainer's prediction restoration and scorer."""
+"""Evaluate a checkpoint using the dataset-specific prediction and scoring code."""
 import json
 from pathlib import Path
 import sys

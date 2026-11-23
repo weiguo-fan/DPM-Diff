@@ -1,5 +1,5 @@
 
-"""Check portable configuration, manifests, and archived weight identity without CUDA."""
+"""Verify configurations and pretrained checkpoint files without CUDA."""
 import hashlib
 import json
 from pathlib import Path
