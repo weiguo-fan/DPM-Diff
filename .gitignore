@@ -243,3 +243,6 @@ __pycache__/
 /dist/
 *.egg-info/
 .venv/
+
+# Formal inference checkpoints are versioned with Git LFS.
+!/trained_models/**/*.model
