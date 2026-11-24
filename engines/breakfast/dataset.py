@@ -97,7 +97,7 @@ def get_boundary_seq(event_seq, boundary_smooth=None):
     if boundary_smooth is not None:
         boundary_seq = gaussian_filter1d(boundary_seq, boundary_smooth)
         
-        # Normalize. This is ugly.
+        # Normalize the smoothed boundary targets.
         temp_seq = np.zeros_like(boundary_seq)
         temp_seq[temp_seq.shape[0] // 2] = 1
         temp_seq[temp_seq.shape[0] // 2 - 1] = 1
@@ -115,7 +115,7 @@ def restore_full_sequence(x, full_len, left_offset, right_offset, sample_rate):
 
     interp_func = interp1d(frame_ticks, x, kind='nearest')
     
-    assert(len(frame_ticks) == len(x)) # Rethink this
+    assert(len(frame_ticks) == len(x)) # Sampled predictions and restoration coordinates must align.
     
     out = np.zeros((full_len))
     out[:frame_ticks[0]] = x[0]

@@ -27,7 +27,7 @@ git lfs pull
 python verify_archive.py
 ```
 
-The complete download is approximately 1.05 GB. Verification checks the size and SHA256 of all 65 files without requiring CUDA. If a checkpoint is missing or is still an LFS pointer, run `git lfs pull` before evaluation.
+The complete download is approximately 1.05 GB. By default, verification checks the size and SHA256 of all 65 files without requiring CUDA. If a checkpoint is missing or is still an LFS pointer, run `git lfs pull` before evaluation.
 
 For selective downloads, for example:
 
@@ -35,4 +35,4 @@ For selective downloads, for example:
 git lfs pull --include="trained_models/seed42/gtea/*.model"
 ```
 
-Only the selected weights are needed for evaluation; `verify_archive.py` checks the complete set of 65 models.
+Verify a downloaded subset with `python verify_archive.py --dataset gtea --seed 42`. Add `--split 1` to check a single model. Use `--metadata-only` to check the configurations and model index without downloading weights.

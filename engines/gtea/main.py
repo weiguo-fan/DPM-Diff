@@ -2,10 +2,10 @@ import sys
 from pathlib import Path
 ROOT_PRIVATE=Path(__file__).resolve().parent
 sys.path[:0]=[str(ROOT_PRIVATE/'third_party/mamba'),str(ROOT_PRIVATE/'third_party/causal-conv1d')]
-# This entrypoint is intentionally inactive unless the explicit-GPU launcher is used.
+# GPU visibility and dataset selection are configured by the top-level entrypoint.
 import os
 if __name__ == '__main__' and os.environ.get('LDF_REPLACEMENT_MANUAL_LAUNCH') != '1':
-    raise SystemExit('Prepared only. Run preflight.py --gpu N, then launch.py --gpu N when authorized.')
+    raise SystemExit('Start training with the repository train.py entrypoint and specify --dataset, --seed, --split, and --device.')
 import os
 import copy
 import torch

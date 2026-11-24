@@ -20,9 +20,12 @@ def evaluate(config_file, weights, video_index=None):
     formal_policy()
     data = Path(c["root_data_dir"]) / c["dataset_name"]
     mapping = np.loadtxt(data / "mapping.txt", dtype=str)
-    names = [row[1] for row in mapping]
-    if len(names) != CLASSES[c["dataset_name"]]:
-        raise ValueError("Unexpected class count")
+    count = CLASSES[c["dataset_name"]]
+    if mapping.shape != (count, 2) or not np.array_equal(mapping[:, 0].astype(int), np.arange(count)):
+        raise ValueError("mapping.txt must contain contiguous class IDs starting at 0 in row order")
+    names = mapping[:, 1].tolist()
+    if len(set(names)) != count:
+        raise ValueError("mapping.txt contains duplicate class names")
     split = data / "splits" / f"test.split{c['split_id']}.bundle"
     videos = [v.split(".")[0] for v in split.read_text().split()]
     trainer = Trainer(dict(c["encoder_params"]), dict(c["decoder_params"]), dict(c["diffusion_params"]),

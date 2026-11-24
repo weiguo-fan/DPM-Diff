@@ -43,13 +43,24 @@ def pretrained(dataset, seed, split):
     path = ROOT / "trained_models" / f"seed{seed}" / dataset / f"S{split}.model"
     if meta["path"] != path.relative_to(ROOT).as_posix():
         raise ValueError(f"{dataset} seed{seed} S{split}: unexpected checkpoint path")
-    if not path.is_file() or hashlib.sha256(path.read_bytes()).hexdigest() != meta["sha256"]:
-        raise ValueError(f"{dataset} seed{seed} S{split}: missing or mismatched checkpoint")
+    identity = f"{dataset} seed{seed} S{split}"
+    if not path.is_file():
+        raise ValueError(f"{identity}: checkpoint missing at {path}; run git lfs pull")
+    digest = hashlib.sha256()
+    with path.open("rb") as stream:
+        first = stream.read(1024)
+        if first.startswith(b"version https://git-lfs.github.com/spec/v1"):
+            raise ValueError(f"{identity}: checkpoint is an LFS pointer; run git lfs pull")
+        digest.update(first)
+        for block in iter(lambda: stream.read(1024 * 1024), b""):
+            digest.update(block)
+    if digest.hexdigest() != meta["sha256"]:
+        raise ValueError(f"{identity}: checkpoint SHA256 does not match the model index")
     return path
 
 
 def cli(training):
-    parser = argparse.ArgumentParser(description="DPM-Diff formal training" if training else "DPM-Diff DDIM25 evaluation")
+    parser = argparse.ArgumentParser(description="Train DPM-Diff" if training else "Evaluate DPM-Diff with DDIM25")
     parser.add_argument("--dataset", required=True, choices=FOLDS)
     parser.add_argument("--seed", required=True, type=int, choices=range(41, 46))
     parser.add_argument("--split", required=True, type=int)
@@ -58,11 +69,13 @@ def cli(training):
     parser.add_argument("--device", type=int, default=0, help="CUDA device index")
     if not training:
         parser.add_argument("--weights", type=Path)
-        parser.add_argument("--video-index", type=int, help="Single-video smoke test using original split index")
+        parser.add_argument("--video-index", type=int, help="Evaluate one video at its original test-list index")
     args = parser.parse_args()
     try:
         if args.device < 0:
             raise ValueError("--device must be a non-negative CUDA index")
+        if not training and args.video_index is not None and args.video_index < 0:
+            raise ValueError("--video-index must be non-negative")
         config = configuration(args.dataset, args.seed, args.split)
         weight = None if training else args.weights or pretrained(args.dataset, args.seed, args.split)
         if weight is not None and not weight.is_file():

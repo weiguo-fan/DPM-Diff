@@ -1,9 +1,11 @@
 """Build standard CUDA ops from the included upstream source snapshot."""
+import os
 from pathlib import Path
 from setuptools import setup
 from torch.utils.cpp_extension import BuildExtension, CUDAExtension
 
 ROOT = Path(__file__).resolve().parent / "third_party"
+os.environ.setdefault("TORCH_CUDA_ARCH_LIST", "8.6")
 SCAN = ROOT / "mamba/csrc/selective_scan"
 CONV = ROOT / "causal-conv1d/csrc"
 FLAGS = [
@@ -11,7 +13,6 @@ FLAGS = [
     "-U__CUDA_NO_BFLOAT16_OPERATORS__", "-U__CUDA_NO_BFLOAT16_CONVERSIONS__",
     "-U__CUDA_NO_BFLOAT162_OPERATORS__", "-U__CUDA_NO_BFLOAT162_CONVERSIONS__",
     "--expt-relaxed-constexpr", "--expt-extended-lambda", "--use_fast_math",
-    "-gencode=arch=compute_86,code=sm_86",
 ]
 
 def extension(name, directory, sources):
