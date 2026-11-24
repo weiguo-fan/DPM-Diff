@@ -1,4 +1,4 @@
-"""Projected Q/K channel LN for the unchanged 128-wide Breakfast attention."""
+"""Channel LayerNorm for projected queries and keys in 128-channel attention."""
 from torch.nn import functional as F
 CALLS=0
 def normalize_qk(x):

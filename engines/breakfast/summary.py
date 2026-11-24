@@ -11,7 +11,7 @@ import numpy as np
 
 ROOT = Path(__file__).resolve().parent
 KEYS = ['F1@10', 'F1@25', 'F1@50', 'Edit', 'Acc', 'Avg']
-# Derive the protocol from this project's frozen configs instead of a copied dataset constant.
+# Read the evaluation schedule from the dataset configuration.
 CONFIGS = {int(p.stem[1:]): json.loads(p.read_text()) for p in sorted((ROOT / 'configs').glob('S*.json'))}
 if not CONFIGS:
     raise ValueError('No fold configs found; install summary into an experiment project')

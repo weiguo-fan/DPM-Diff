@@ -12,7 +12,7 @@ CALLS=0
 class RegularGather(torch.autograd.Function):
     @staticmethod
     def forward(ctx,x,dim,index,dilation):
-        if dim!=2 or x.ndim!=3:raise ValueError('Only frozen Decoder temporal gathers supported')
+        if dim!=2 or x.ndim!=3:raise ValueError('Only three-dimensional decoder temporal gathers along dimension 2 are supported')
         t=index.numel()//7
         if index.numel()!=t*7 or x.shape[-1]!=t+6*dilation:raise ValueError('Unexpected regular seven-point Decoder topology')
         ctx.t=t;ctx.dilation=dilation

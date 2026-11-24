@@ -1,4 +1,4 @@
-"""P4/S4 single-label diffusion, with the unchanged P8/S4 GRN Encoder."""
+"""P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
 import numpy as np
 import torch
 from torch.nn import functional as F
@@ -39,7 +39,7 @@ def patch_targets(event_gt):
     labels=event_gt.argmax(1).detach().cpu().numpy()[0]
     expanded,_=vote(labels)
     compact=expanded[::PATCH_SIZE].copy()
-    # Exact original floating boundary target construction; constant-class case
+    # Boundary targets use floating-point labels; a constant-class sequence
     # is objectively boundary-free and avoids its min(empty)/division by zero.
     if np.any(compact[1:]!=compact[:-1]):
         boundary=get_boundary_seq(compact.astype(np.float64),boundary_smooth=PATCH_SIGMA)
@@ -101,7 +101,7 @@ class ASDiffusionModel(BaseModel):
         if soft_label != 1.4:raise ValueError('GTEA Encoder soft_label=1.4; Decoder hard Patch labels')
         if self.use_instance_norm:video_feats=self.ins_norm(video_feats)
         encoder_out,backbone_feats=self.encoder(video_feats,get_features=True)
-        # Exact existing GTEA Encoder soft-label branch, including its original reduction.
+        # Gaussian soft-label supervision for the encoder.
         soft_event_gt=torch.clone(event_gt).float().cpu().numpy()
         for i in range(soft_event_gt.shape[1]):
             soft_event_gt[0,i]=gaussian_filter1d(soft_event_gt[0,i],soft_label)
@@ -110,8 +110,8 @@ class ASDiffusionModel(BaseModel):
         encoder_mse_loss=torch.clamp(encoder_mse_criterion(F.log_softmax(encoder_out[:,:,1:],dim=1),F.log_softmax(encoder_out.detach()[:,:,:-1],dim=1)),min=0,max=16).mean()
         target,patch_boundary,weights=patch_targets(event_gt)
         event_diffused,noise,t=self.prepare_targets(target)
-        # Original Frame GT/boundary are passed ONLY to the unchanged Frame
-        # condition masking; noisy event and all Decoder losses use Patch GT.
+        # Mask frame-wise conditions before pooling; diffusion states and decoder
+        # supervision are constructed on the label-patch axis.
         event_out=self.forward(backbone_feats,t,event_diffused,event_gt,boundary_gt)
         terms=decoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion)
         self.last_patch_supervision=dict(frame_length=event_gt.shape[-1],patch_length=target.shape[-1],tail_length=int(weights[-1].item()),ce_denominator=float(weights.sum().item()),adjacent_denominator=float(weights[1:].sum().item()),boundary_sigma=PATCH_SIGMA,noise_shape=list(noise.shape),losses={k:float(v.detach()) for k,v in terms.items()})

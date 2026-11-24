@@ -1,4 +1,4 @@
-"""Four-layer P4 decoder; private deterministic Scan, no recurrent inference cache."""
+"""8-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
 import os
 import torch
 from torch import nn

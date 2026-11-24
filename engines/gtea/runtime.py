@@ -1,4 +1,4 @@
-"""Persistence and detached diagnostics only; no optimization-policy changes."""
+"""Checkpoint persistence, numerical settings, and training diagnostics."""
 import json
 import os
 import time
@@ -28,7 +28,7 @@ def finite_guard(model, optimizer, phase):
 
 
 def record_video(model, result_dir, epoch, step, video):
-    # Detailed per-sample GRN diagnostics permanently disabled (2026-11-04).
+    # Per-sample GRN diagnostics are disabled.
     return None
 
 
@@ -41,13 +41,13 @@ def record_epoch(result_dir, epoch, loss, started):
 
 
 def formal_policy():
-    # Match the frozen RepeatB utils.set_random_seed, including conv TF32 off.
+    # Use deterministic cuDNN kernels and disable TF32 for convolutions and matmul.
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cuda.matmul.allow_tf32 = False
     torch.backends.cudnn.deterministic = True
     torch.backends.cudnn.benchmark = False
     torch.use_deterministic_algorithms(False)
-    print('RepeatB numerical policy: conv/matmul TF32 off; cuDNN deterministic; global deterministic algorithms off', flush=True)
+    print('Numerical settings: conv/matmul TF32 off; cuDNN deterministic; global deterministic algorithms off', flush=True)
 
 
 

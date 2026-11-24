@@ -1,4 +1,4 @@
-"""Parameter-free projected Q/K channel normalization; V and score scale unchanged."""
+"""Parameter-free channel normalization of projected queries and keys."""
 from torch.nn import functional as F
 CALLS=0
 def normalize_qk(x):

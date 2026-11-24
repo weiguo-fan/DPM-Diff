@@ -1,4 +1,4 @@
-"""Pure Patch-axis execution of the six original RepeatB blocks."""
+"""Video patch embedding, six encoder blocks, and overlap-add feature recovery."""
 import sys
 from pathlib import Path
 import torch

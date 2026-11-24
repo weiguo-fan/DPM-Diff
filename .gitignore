@@ -246,3 +246,9 @@ __pycache__/
 
 # Formal inference checkpoints are versioned with Git LFS.
 !/trained_models/**/*.model
+
+# Generated evaluation output and local test caches
+/outputs/
+/results/
+/engines/*/results/
+.pytest_cache/

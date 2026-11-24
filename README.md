@@ -21,7 +21,7 @@ python kernels/install.py
 
 Install [Git LFS](https://git-lfs.com/) before cloning to download the model weights. The complete weight set is approximately 1.05 GB. Access to this private repository requires GitHub authentication.
 
-The CUDA build scripts target `sm_86` with the C++11 ABI disabled. See `environment_reference.json` for the software versions. Inference has been checked with the existing experiment extensions; a clean build of the supplied extension sources remains untested.
+The CUDA build scripts target `sm_86` with the C++11 ABI disabled. See `environment_reference.json` for the software versions. Breakfast Seed42 split 3 (E620) was evaluated on all 433 test videos using the repository entrypoint and existing experiment extensions. All six metrics matched the archived results exactly. A clean build of the supplied extension sources remains untested.
 
 ## Data
 
