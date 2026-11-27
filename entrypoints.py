@@ -67,6 +67,8 @@ def cli(training):
     parser.add_argument("--data-root", type=Path, default=ROOT / "datasets")
     parser.add_argument("--output-dir", type=Path, default=ROOT / "runs")
     parser.add_argument("--device", type=int, default=0, help="CUDA device index")
+    if training:
+        parser.add_argument("--epochs", type=int, help="Number of epochs from E0; defaults to the formal training budget")
     if not training:
         parser.add_argument("--weights", type=Path)
         parser.add_argument("--video-index", type=int, help="Evaluate one video at its original test-list index")
@@ -76,7 +78,11 @@ def cli(training):
             raise ValueError("--device must be a non-negative CUDA index")
         if not training and args.video_index is not None and args.video_index < 0:
             raise ValueError("--video-index must be non-negative")
+        if training and args.epochs is not None and args.epochs < 1:
+            raise ValueError("--epochs must be positive")
         config = configuration(args.dataset, args.seed, args.split)
+        if training and args.epochs is not None:
+            config["num_epochs"] = args.epochs
         weight = None if training else args.weights or pretrained(args.dataset, args.seed, args.split)
         if weight is not None and not weight.is_file():
             raise ValueError(f"Checkpoint missing: {weight}")

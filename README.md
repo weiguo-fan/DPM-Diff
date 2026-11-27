@@ -12,7 +12,7 @@ Video features are encoded as overlapping P8/S4 patches by a Patch-Mamba encoder
 
 ```bash
 git lfs install
-git clone https://github.com/fanaafan/DPM-Diff.git
+git clone https://github.com/weiguo-fan/DPM-Diff.git
 cd DPM-Diff
 
 conda create -n dpm-diff python=3.10 -y
@@ -116,6 +116,8 @@ To display pretrained model results without running evaluation:
 ```bash
 python summarize.py --dataset breakfast --seed 42
 ```
+
+To limit a training run, add `--epochs 1` to complete E0 only. Omitting this option uses the formal training budget.
 
 ## Code structure
 
