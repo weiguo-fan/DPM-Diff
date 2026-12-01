@@ -1,15 +1,96 @@
+"""Formal dataset model, preserving construction order and checkpoint keys."""
+# Encoder blocks
+import torch
+from torch import nn
+from model import SharedBiMambaBlock
+
+
+class TemporalGRN(nn.Module):
+    def __init__(self,channels):
+        super().__init__()
+        self.gamma=nn.Parameter(torch.zeros(1,channels,1))
+        self.beta=nn.Parameter(torch.zeros(1,channels,1))
+    def forward(self,x):
+        response=torch.linalg.vector_norm(x,ord=2,dim=2,keepdim=True)
+        normalized=response/(response.mean(1,keepdim=True)+1e-6)
+        return x+self.gamma*(x*normalized)+self.beta
+
+class ReplacementBlock(SharedBiMambaBlock):
+    def forward(self,x):
+        s=self.norm(self.local_frontend(x).transpose(1,2))
+        fw=self.mamba(s);bw=self.mamba(s.flip(1)).flip(1)
+        u=self.fusion(torch.cat([fw,bw],-1)).transpose(1,2)
+        return x+self.dropout(self.replacement(u))
+
+# px4_model.py
+import torch
+from torch import nn
+from model import ASDiffusionModel as Baseline,BiMambaEncoderModule
+from patch_ops import patches,overlap_add
+
+class PurePatchPath(nn.Module):
+    def __init__(self):
+        super().__init__()
+        with torch.random.fork_rng(devices=[]):
+            torch.random.default_generator.manual_seed(420220)
+            self.embed=nn.Linear(2048,256)
+            self.decode4=nn.Linear(256,2048)
+            self.decode6=nn.Linear(256,2048)
+            self.decode8=nn.Linear(256,2048)
+            for m in [self.embed,self.decode4,self.decode6,self.decode8]:
+                nn.init.trunc_normal_(m.weight,std=.02);nn.init.zeros_(m.bias)
+    def decode(self,p,t,layer):
+        z=getattr(self,'decode'+str(layer))(p.transpose(1,2)).reshape(p.shape[0],p.shape[-1],8,256)
+        return overlap_add(z,t).transpose(1,2)
+    def forward(self,x,layers,indices):
+        t=x.shape[-1];p=self.embed(patches(x.transpose(1,2))).transpose(1,2)
+        if p.shape[-1]<2:raise ValueError('Native Patch-Mamba requires N>=2; no synthetic tokens')
+        features={}
+        for i,layer in enumerate(layers):
+            p=layer(p)
+            if i in [3,5,7]:features[i]=self.decode(p,t,i+1)
+        if indices is None:return features[7]
+        if list(indices)!=[3,5,7]:raise ValueError('Expected Breakfast L4/L6/L8')
+        return features[7],torch.cat([features[i] for i in indices],1)
+
+class PurePatchEncoder(BiMambaEncoderModule):
+    def forward(self,x,feature_layer_indices=None):
+        return self.patch_path(x,self.layers,feature_layer_indices)
+
+class _PatchVideoModel(Baseline):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        e=self.encoder.encoder
+        if len(e.layers)!=8:raise ValueError('Expected eight independent encoder blocks')
+        e.patch_path=PurePatchPath();e.__class__=PurePatchEncoder
+    def get_mechanism_statistics(self):return []
+
+
+# v2_model.py
+Base = _PatchVideoModel
+
+class _GRNVideoModel(Base):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        for layer in self.encoder.encoder.layers:
+            assert layer.residual_groupwise_ldf is not None
+            layer.residual_groupwise_ldf=None;layer.mamba_mode='bi'
+            layer.replacement=TemporalGRN(256);layer.__class__=ReplacementBlock
+
+
+# patch_label_model.py
 from stable_boundary import elementwise as boundary_elementwise
 """P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
 import numpy as np
 import torch
 from torch.nn import functional as F
-from v2_model import ASDiffusionModel as BaseModel
+BaseModel = _GRNVideoModel
 from model import DecoderModel, denormalize
 from dataset import get_boundary_seq
 from scipy.ndimage import gaussian_filter1d
 from p0_vote import p4
 
-DILATIONS=(1,1,1,2,4,8,16,32)
+_LABEL_BASE_DILATIONS=(1,1,1,2,4,8,16,32)
 
 def valid_lengths(t,device):
     if t<1:raise ValueError('Empty video')
@@ -65,13 +146,13 @@ class PatchLabelDecoder(DecoderModel):
         if condition.shape[-1]!=event.shape[-1]:raise ValueError('Frame condition/Patch state alignment failure')
         return super().forward(condition,t,event)
 
-class ASDiffusionModel(BaseModel):
+class _PatchDiffusionModel(BaseModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         if self.num_classes!=48:raise ValueError('Fixed Breakfast/48-class experiment')
         self.decoder.__class__=PatchLabelDecoder
         self.decoder._cache_enabled=False;self.decoder._condition_cache=None
-        for layer,d in zip(self.decoder.module.layers,DILATIONS):
+        for layer,d in zip(self.decoder.module.layers,_LABEL_BASE_DILATIONS):
             layer.dilation=d;layer.padding=(layer.kernel_size//2)*d
             layer.conv_block[0].dilation=(d,);layer.conv_block[0].padding=((layer.kernel_size//2)*d,)
             layer.attn_indices=None
@@ -136,3 +217,102 @@ class ASDiffusionModel(BaseModel):
             x_time=x_start*alpha_next.sqrt()+c*pred_noise+sigma*noise
         x_return=denormalize(x_return,self.scale)
         return x_return.repeat_interleave(4,dim=-1)[:,:,:video_feats.shape[-1]]
+
+
+# mamba_decoder_model.py
+"""8-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
+import os
+import torch
+from torch import nn
+from torch.nn import functional as F
+from einops import rearrange
+from mamba_ssm.modules.mamba_origin import Mamba
+from mamba_ssm.ops.selective_scan_interface import selective_scan_fn
+from causal_conv1d import causal_conv1d_fn
+from model import MixedConvAttentionLayerV2
+P4Base = _PatchDiffusionModel
+
+CALLS={'decoder_scan24':0,'conditioned_scan':0}
+
+def scan(m,hidden,delta_add=None):
+    b,l,_=hidden.shape
+    xz=F.linear(hidden,m.in_proj.weight,m.in_proj.bias).transpose(1,2)
+    x,z=xz.chunk(2,dim=1)
+    # Explicit time-contiguous layout selects regular causal-conv backward.
+    x=x.contiguous();z=z.contiguous()
+    assert x.stride(-1)==1
+    x=causal_conv1d_fn(x=x,weight=m.conv1d.weight[:,0,:],bias=m.conv1d.bias,activation='silu')
+    dbl=m.x_proj(rearrange(x,'b d l -> (b l) d'))
+    dt,B,C=torch.split(dbl,[m.dt_rank,m.d_state,m.d_state],dim=-1)
+    dt=rearrange(F.linear(dt,m.dt_proj.weight),'(b l) d -> b d l',b=b,l=l).contiguous()
+    if delta_add is not None:dt=dt+delta_add
+    B=rearrange(B,'(b l) s -> b s l',b=b,l=l).contiguous()
+    C=rearrange(C,'(b l) s -> b s l',b=b,l=l).contiguous()
+    y=selective_scan_fn(x,dt,-torch.exp(m.A_log.float()),B,C,m.D.float(),z=z,
+                        delta_bias=m.dt_proj.bias.float(),delta_softplus=True,return_last_state=False)
+    CALLS['decoder_scan24']+=1
+    if delta_add is not None:CALLS['conditioned_scan']+=1
+    return m.out_proj(y.transpose(1,2))
+
+class MambaCALayer(MixedConvAttentionLayerV2):
+    def forward(self,x,x_cross):
+        xd=self.dropout(x);cd=self.dropout(x_cross)
+        s=self.mamba_ln(xd.transpose(1,2))
+        add=None
+        if hasattr(self,'condition_projection'):
+            add=(.2*torch.tanh(self.delta_gate))*self.condition_projection(
+                F.layer_norm(cd.transpose(1,2),(128,),eps=1e-5)).transpose(1,2)
+        fw=scan(self.mamba,s,add)
+        bw=scan(self.mamba,s.flip(1),None if add is None else add.flip(-1)).flip(1)
+        u=self.mamba_fusion(torch.cat([fw,bw],-1)).transpose(1,2)
+        if add is not None:
+            # Detached values from this forward only; no additional Scan.
+            self.delta_statistics={'gate':self.delta_gate.detach(),
+                'correction_rms':add.detach().square().mean().sqrt(),
+                'correction_max':add.detach().abs().max()}
+        return x+self.ffn_block(self.norm(u+self.attention(xd,cd)))
+
+class _ParallelDiffusionModel(P4Base):
+    def __init__(self,*args,**kwargs):
+        layers=int(args[2]['decoder_actual_layers'])
+        super().__init__(*args,**kwargs)
+        self.decoder.module.layers=nn.ModuleList(list(self.decoder.module.layers)[:layers])
+        for i,(layer,d) in enumerate(zip(self.decoder.module.layers,[1,1,2,4,8,16,32,64][:layers])):
+            layer.__class__=MambaCALayer
+            del layer.conv_block
+            layer.dilation=d;layer.padding=(layer.kernel_size//2)*d;layer.attn_indices=None
+            with torch.random.fork_rng(devices=[]):
+                torch.random.default_generator.manual_seed(420230+i)
+                layer.mamba_ln=nn.LayerNorm(128,eps=1e-5)
+                layer.mamba=Mamba(d_model=128,d_state=16,d_conv=4,expand=1,use_fast_path=False)
+                layer.mamba_fusion=nn.Linear(256,128)
+        self.conditional_delta=False
+
+    def get_mechanism_statistics(self):
+        rows=super().get_mechanism_statistics()
+        for i,layer in enumerate(self.decoder.module.layers):
+            if hasattr(layer,'delta_statistics'):
+                row={'kind':'decoder_condition_delta','layer':i+1,
+                     **{k:float(v) for k,v in layer.delta_statistics.items()}}
+                p=layer.condition_projection.weight
+                row['projection_gradient_norm']=None if p.grad is None else float(p.grad.detach().norm())
+                rows.append(row)
+        return rows
+
+
+
+# Classification head
+"""Original initialization and parameter-free channel normalization before logits."""
+from torch import nn
+Original = _ParallelDiffusionModel
+class PatchChannelNorm(nn.Module):
+    def __init__(self,channels):
+        super().__init__();self.ln=nn.LayerNorm(channels,eps=1e-5,elementwise_affine=False)
+    def forward(self,x):return self.ln(x.transpose(1,2)).transpose(1,2)
+class ASDiffusionModel(Original):
+    def __init__(self,*args,**kwargs):
+        super().__init__(*args,**kwargs)
+        self.decoder.head_norm=PatchChannelNorm(args[1]['num_f_maps'])
+        self.decoder.conv_out.register_forward_pre_hook(self._head_input)
+    def _head_input(self,module,args):return (self.decoder.head_norm(args[0]),)
+

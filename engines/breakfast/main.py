@@ -25,7 +25,7 @@ from torch.utils.tensorboard import SummaryWriter
 from dataset import restore_full_sequence
 from dataset import get_data_dict
 from dataset import VideoFeatureDataset
-from variant_model import ASDiffusionModel
+from network import ASDiffusionModel
 from runtime import atomic_save, finite_guard, record_video, record_epoch, formal_policy, record_first_update, run_identity
 from health_monitor import Monitor,gradient_norm,SustainedDeterioration
 import time
