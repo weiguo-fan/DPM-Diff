@@ -4,6 +4,26 @@ import os
 import time
 from pathlib import Path
 import torch
+import hashlib
+import numpy as np
+
+def atomic(path,value):
+    path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
+    tmp=path.with_name(path.name+'.tmp');tmp.write_text(json.dumps(value,indent=2,allow_nan=False));os.replace(tmp,path)
+
+def digest(x):
+    h=hashlib.sha256()
+    def visit(v):
+        if torch.is_tensor(v):
+            a=v.detach().contiguous().cpu().numpy();h.update(str((a.shape,a.dtype)).encode());h.update(a.tobytes())
+        elif isinstance(v,np.ndarray):h.update(str((v.shape,v.dtype)).encode());h.update(v.tobytes())
+        elif isinstance(v,dict):
+            for k,w in v.items():visit(k);visit(w)
+        elif isinstance(v,(tuple,list)):
+            h.update(type(v).__name__.encode())
+            for w in v:visit(w)
+        else:h.update(str((type(v).__name__,v)).encode())
+    visit(x);return h.hexdigest()
 
 
 def atomic_save(state, path):
@@ -59,7 +79,6 @@ def formal_policy():
 def record_first_update(model,optimizer,result_dir,epoch,step):
     path=Path(result_dir)/'first_update.json'
     if not path.exists():
-        from common import atomic,digest
         import deterministic_backend,regular_gather,selective_scan_private_cuda
         assert deterministic_backend.CALLS>0 and regular_gather.CALLS>0
         assert Path(selective_scan_private_cuda.__file__).resolve().is_relative_to(Path(__file__).resolve().parent)
