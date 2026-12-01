@@ -12,7 +12,7 @@ Video features are encoded as overlapping P8/S4 patches by a Patch-Mamba encoder
 
 ```bash
 git lfs install
-git clone https://github.com/weiguo-fan/DPM-Diff.git
+git clone --branch refactor/paper-release https://github.com/weiguo-fan/DPM-Diff.git
 cd DPM-Diff
 
 conda create -n dpm-diff python=3.10 -y
@@ -64,7 +64,7 @@ python verify_archive.py
 
 Weights follow `trained_models/seed42/50salads/S1.model`. See the [checkpoint table](trained_models/README.md) for selected epochs and the [model index](trained_models/index.json) for configurations and results.
 
-To download and verify only one group:
+To avoid downloading all weights during cloning, prefix the clone command with `GIT_LFS_SKIP_SMUDGE=1`. Then download and verify only one group:
 
 ```bash
 git lfs pull --include="trained_models/seed42/gtea/*.model"
@@ -101,7 +101,7 @@ Train each split from scratch. For example:
 python train.py --dataset 50salads --seed 42 --split 1 --device 0 2>&1 | tee S1.log
 ```
 
-Available datasets are `50salads`, `gtea`, and `breakfast`; seeds are 41–45. 50Salads has five splits; the other datasets have four. Training outputs are saved below `runs/train/seed{seed}/{dataset}/S{split}/`.
+Available datasets are `50salads`, `gtea`, and `breakfast`; seeds are 41–45. 50Salads has five splits; the other datasets have four. Training outputs are saved below `runs/train/seed{seed}/{dataset}/S{split}/`. Training resumes from a compatible `latest.pt` when present in the selected output directory. Use a new `--output-dir` for a fresh run.
 
 After all splits finish, summarize their logs in split order:
 
