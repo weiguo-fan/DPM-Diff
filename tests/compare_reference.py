@@ -103,10 +103,12 @@ def worker():
     def rng():return (random.getstate(),np.random.get_state(),torch.get_rng_state(),torch.cuda.get_rng_state_all())
     def trainer(seed):
         import copy
+        from utils import load_config_file
+        selected=load_config_file(r/f'configs/seed{seed}/{d}/S{split}.json')
         set_random_seed(seed)
-        return Trainer(copy.deepcopy(c['encoder_params']),copy.deepcopy(c['decoder_params']),
-                       copy.deepcopy(c['diffusion_params']),events,c['sample_rate'],
-                       c['temporal_aug'],c['set_sampling_seed'],c['postprocess'],torch.device('cuda'))
+        return Trainer(copy.deepcopy(selected['encoder_params']),copy.deepcopy(selected['decoder_params']),
+                       copy.deepcopy(selected['diffusion_params']),events,selected['sample_rate'],
+                       selected['temporal_aug'],selected['set_sampling_seed'],selected['postprocess'],torch.device('cuda'))
 
     results={'initialization':[]}
     for seed in range(41,46):
