@@ -1,7 +1,7 @@
 import os,sys,json,hashlib,copy,random
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-sys.path[:0]=[str(ROOT/'third_party/mamba'),str(ROOT/'third_party/causal-conv1d')]
+sys.path[:0]=[str(ROOT.parents[1]/'third_party/mamba'),str(ROOT.parents[1]/'third_party/causal-conv1d')]
 os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG',':4096:8')
 import numpy as np
 import torch

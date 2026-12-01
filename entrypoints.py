@@ -108,7 +108,7 @@ def cli(training):
                MAMBA_DECODER_VARIANT="M1", REPRO_REGULAR_GATHER="1",
                REPRO_SCAN_IMPLEMENTATION="private_store",
                REPRO_BACKEND="deterministic")
-    paths = [engine, engine / "third_party/mamba", engine / "third_party/causal-conv1d",
+    paths = [engine, ROOT / "dpm_diff", ROOT / "third_party/mamba", ROOT / "third_party/causal-conv1d",
              ROOT / "engines/common"]
     env.pop("M1_CHECK_BASELINE", None)
     env["PYTHONPATH"] = os.pathsep.join(str(path) for path in paths)

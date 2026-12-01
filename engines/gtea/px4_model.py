@@ -4,7 +4,7 @@ from pathlib import Path
 import torch
 from torch import nn
 for name in ['mamba','causal-conv1d']:
-    sys.path.insert(0,str(Path(__file__).parent/'third_party'/name))
+    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'third_party'/name))
 from model import ASDiffusionModel as Baseline, BiMambaEncoderModule
 from patch_ops import patches, overlap_add
 

@@ -45,7 +45,7 @@ def main():
                 if len({r['epoch'] for r in records if r['dataset'] == dataset and r['seed'] == seed}) != 1:
                     raise ValueError(f'{dataset} seed{seed}: inconsistent common checkpoint epoch')
         paths = list(ROOT.glob('*.py'))
-        paths += [p for folder in ('engines', 'kernels') for p in (ROOT / folder).rglob('*.py')]
+        paths += [p for folder in ('engines', 'dpm_diff', 'third_party', 'kernels') for p in (ROOT / folder).rglob('*.py')]
         for path in paths:
             compile(path.read_bytes(), str(path), 'exec')
         for script in ('train.py', 'evaluate.py', 'summarize.py'):
