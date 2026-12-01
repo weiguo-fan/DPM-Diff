@@ -91,7 +91,7 @@ Use `--weights PATH` for an explicitly supplied checkpoint, or `--video-index N`
 | GTEA | 6 × 64 | L4, L6 | 6 × 24 | SR1, purge3 |
 | Breakfast | 8 × 256 | L4, L6, L8 | 8 × 128 | SR1, Median15 |
 
-All models use 25-step DDIM sampling. Dataset-specific supervision, prediction restoration, and metrics are implemented in the corresponding engines.
+All models use 25-step DDIM sampling. Dataset-specific supervision, prediction restoration, and metrics are implemented in the corresponding dataset profiles.
 
 ## Training
 
@@ -121,12 +121,51 @@ To limit a training run, add `--epochs 1` to complete E0 only. Omitting this opt
 
 ## Code structure
 
-- `configs/`: dataset, seed, and split settings.
-- `engines/<dataset>/`: model definitions, data loading, training, diffusion sampling, and scoring.
-- `kernels/`: CUDA sources and build scripts.
-- `trained_models/`: model weights and metadata.
+```text
+DPM-Diff/
+├── train.py                 # Training entrypoint
+├── evaluate.py              # Checkpoint evaluation
+├── summarize.py             # Common-epoch selection and fold statistics
+├── verify_archive.py        # Configuration and checkpoint checks
+├── entrypoints.py           # CLI and path selection
+├── configs/                 # Dataset, seed, and split settings
+├── dpm_diff/
+│   ├── model.py             # Shared model components and diffusion utilities
+│   ├── patch_ops.py         # Video patches and normalized overlap-add
+│   ├── p0_vote.py           # Label-patch majority voting
+│   ├── shared_utils.py      # Metrics, configuration loading, and filters
+│   ├── stable_boundary.py   # Boundary loss
+│   ├── strict_attention.py  # Masked attention softmax
+│   ├── deterministic_backend.py
+│   └── profiles/
+│       ├── 50salads/
+│       ├── gtea/
+│       └── breakfast/
+├── third_party/             # Mamba and causal-conv1d Python interfaces
+├── kernels/                 # CUDA sources and build scripts
+├── trained_models/          # Git LFS weights and model index
+├── licenses/
+└── tests/
+```
 
-Within each engine, `px4_model.py` implements the video-patch path, `mamba_decoder_model.py` implements the parallel denoising blocks, and `patch_label_model.py` handles label patches and diffusion. The top-level scripts are the supported training and evaluation entrypoints.
+Start with `dpm_diff/model.py` for shared components and `dpm_diff/profiles/<dataset>/network.py` for the complete dataset model. Each `network.py` groups video-patch recovery, encoder construction, label-patch supervision, parallel Mamba–CA denoising, and the classification head in execution order.
+
+Dataset profiles retain their data handling, seed setup, training loop, and checkpoint behavior in `dataset.py`, `utils.py`, `trainer.py`, and `runtime.py`. Breakfast additionally uses `health_monitor.py`. The public commands above select the appropriate profile automatically.
+
+## Tests
+
+```bash
+python -m unittest discover -s tests
+```
+
+To compare a prepared reference checkout with the current implementation in the same Linux CUDA environment:
+
+```bash
+python tests/compare_reference.py --reference /path/to/reference \
+  --dataset gtea --data-root /path/to/data --device 0
+```
+
+This checks seeds 41–45, a real-video prediction, patch edge cases, short optimizer trajectories, and checkpoint resume. It does not run a full training schedule.
 
 ## Acknowledgements
 

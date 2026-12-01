@@ -49,14 +49,14 @@ class ReplacementBlock(SharedBiMambaBlock):
         fused=self.fusion(torch.cat([forward,backward],dim=-1)).transpose(1,2)
         return x+self.dropout(self.replacement(fused))
 
-# px4_model.py
+# Video patches and layer recovery
 """Video patch embedding, six encoder blocks, and overlap-add feature recovery."""
 import sys
 from pathlib import Path
 import torch
 from torch import nn
 for name in ['mamba','causal-conv1d']:
-    sys.path.insert(0,str(Path(__file__).resolve().parents[2]/'third_party'/name))
+    sys.path.insert(0,str(Path(__file__).resolve().parents[3]/'third_party'/name))
 from model import ASDiffusionModel as Baseline, BiMambaEncoderModule
 from patch_ops import patches, overlap_add
 
@@ -135,7 +135,7 @@ class _PatchVideoModel(Baseline):
     def get_position_statistics(self):return []
 
 
-# v2_model.py
+# Encoder construction
 """Pure Patch-Mamba: six Patch-axis G8 LDFs replaced with temporal GRN."""
 import torch
 PX4Baseline = _PatchVideoModel
@@ -175,7 +175,7 @@ class _GRNVideoModel(PX4Baseline):
         return rows
 
 
-# patch_label_model.py
+# Label patches and diffusion
 """P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
 import numpy as np
 import torch
@@ -183,38 +183,54 @@ from torch.nn import functional as F
 BaseModel = _GRNVideoModel
 from model import DecoderModel, denormalize
 from dataset import get_boundary_seq
+from scipy.ndimage import gaussian_filter1d
 from p0_vote import p4
+import json,os
+from pathlib import Path
+_SPEC=json.loads((Path(__file__).parent/'experiment.json').read_text())
+_COMPAT=os.environ.get('M1_CHECK_BASELINE')=='1'
+PATCH_SIZE=4 if _COMPAT else _SPEC['decoder_label_patch_size']
+PATCH_SIGMA=.25 if _COMPAT else _SPEC['decoder_patch_boundary_sigma']
+
+def vote(labels):
+    if PATCH_SIZE==4:return p4(labels)
+    if PATCH_SIZE!=2:raise ValueError('Only P2 or P4 supported')
+    out=np.empty_like(labels)
+    for start in range(0,len(labels),2):
+        part=labels[start:start+2]
+        out[start:start+len(part)]=part[0]  # both mixed positions tie: earliest wins
+    return out,{}
 
 _LABEL_BASE_DILATIONS=(1,1,1,2,4,8,16,32)
 
 def valid_lengths(t,device):
     if t<1:raise ValueError('Empty video')
-    return (t-torch.arange(0,t,4,device=device)).clamp_max(4).float()
+    return (t-torch.arange(0,t,PATCH_SIZE,device=device)).clamp_max(PATCH_SIZE).float()
 
 def pool_condition(x):
     t=x.shape[-1];weights=valid_lengths(t,x.device)
-    padded=F.pad(x,(0,(-t)%4))
-    return padded.reshape(x.shape[0],x.shape[1],-1,4).sum(-1)/weights[None,None]
+    padded=F.pad(x,(0,(-t)%PATCH_SIZE))
+    return padded.reshape(x.shape[0],x.shape[1],-1,PATCH_SIZE).sum(-1)/weights[None,None]
 
 def patch_targets(event_gt):
-    if event_gt.shape[0]!=1 or event_gt.shape[1]!=19:raise ValueError('Validated batch1/19-class path required')
+    if event_gt.shape[0]!=1 or event_gt.shape[1]!=11:raise ValueError('Validated GTEA batch1/11-class path required')
     labels=event_gt.argmax(1).detach().cpu().numpy()[0]
-    expanded,_=p4(labels)
-    compact=expanded[::4].copy()
+    expanded,_=vote(labels)
+    compact=expanded[::PATCH_SIZE].copy()
     # Boundary targets use floating-point labels; a constant-class sequence
     # is objectively boundary-free and avoids its min(empty)/division by zero.
     if np.any(compact[1:]!=compact[:-1]):
-        boundary=get_boundary_seq(compact.astype(np.float64),boundary_smooth=.625)
+        boundary=get_boundary_seq(compact.astype(np.float64),boundary_smooth=PATCH_SIGMA)
     else:boundary=np.zeros(len(compact),dtype=np.float64)
     labels=torch.from_numpy(compact).long().to(event_gt.device)[None]
-    target=F.one_hot(labels,19).permute(0,2,1)
+    target=F.one_hot(labels,event_gt.shape[1]).permute(0,2,1)
     boundary=torch.from_numpy(boundary).float().to(event_gt.device)[None,None]
     return target,boundary,valid_lengths(event_gt.shape[-1],event_gt.device)
 
 def decoder_losses(logits,target,boundary,weights,ce,mse,bce):
     n=logits.shape[-1]
     if n!=target.shape[-1] or n!=len(weights):raise ValueError('Patch supervision length mismatch')
-    ce_values=ce(logits.transpose(2,1).contiguous().view(-1,19),target.argmax(1).reshape(-1).long()).reshape(1,n)
+    ce_values=ce(logits.transpose(2,1).contiguous().view(-1,logits.shape[1]),target.argmax(1).reshape(-1).long()).reshape(1,n)
     loss_ce=(ce_values*weights).sum()/weights.sum()
     if n<2:
         zero=logits.sum()*0
@@ -243,12 +259,12 @@ class PatchLabelDecoder(DecoderModel):
 class _PatchDiffusionModel(BaseModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        if self.num_classes!=19:raise ValueError('Fixed 50Salads/19-class experiment')
+        if self.num_classes!=11:raise ValueError('Fixed GTEA/11-class experiment')
         self.decoder.__class__=PatchLabelDecoder
         self.decoder._cache_enabled=False;self.decoder._condition_cache=None
         for layer,d in zip(self.decoder.module.layers,_LABEL_BASE_DILATIONS):
-            layer.dilation=d;layer.padding=3*d
-            layer.conv_block[0].dilation=(d,);layer.conv_block[0].padding=(3*d,)
+            layer.dilation=d;layer.padding=(layer.kernel_size//2)*d
+            layer.conv_block[0].dilation=(d,);layer.conv_block[0].padding=((layer.kernel_size//2)*d,)
             layer.attn_indices=None
         self.last_patch_supervision=None
 
@@ -260,10 +276,15 @@ class _PatchDiffusionModel(BaseModel):
     def get_training_loss(self,video_feats,event_gt,boundary_gt,
                           encoder_ce_criterion,encoder_mse_criterion,encoder_boundary_criterion,
                           decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion,soft_label):
-        if soft_label is not None:raise ValueError('Hard P4 labels only; soft_label must remain None')
+        if soft_label != 1.4:raise ValueError('GTEA Encoder soft_label=1.4; Decoder hard Patch labels')
         if self.use_instance_norm:video_feats=self.ins_norm(video_feats)
         encoder_out,backbone_feats=self.encoder(video_feats,get_features=True)
-        encoder_ce_loss=encoder_ce_criterion(encoder_out.transpose(2,1).contiguous().view(-1,self.num_classes),torch.argmax(event_gt,dim=1).view(-1).long()).mean()
+        # Gaussian soft-label supervision for the encoder.
+        soft_event_gt=torch.clone(event_gt).float().cpu().numpy()
+        for i in range(soft_event_gt.shape[1]):
+            soft_event_gt[0,i]=gaussian_filter1d(soft_event_gt[0,i],soft_label)
+        soft_event_gt=torch.from_numpy(soft_event_gt).to(self.device)
+        encoder_ce_loss=(-soft_event_gt*F.log_softmax(encoder_out,1)).sum(0).sum(0).mean()
         encoder_mse_loss=torch.clamp(encoder_mse_criterion(F.log_softmax(encoder_out[:,:,1:],dim=1),F.log_softmax(encoder_out.detach()[:,:,:-1],dim=1)),min=0,max=16).mean()
         target,patch_boundary,weights=patch_targets(event_gt)
         event_diffused,noise,t=self.prepare_targets(target)
@@ -271,7 +292,7 @@ class _PatchDiffusionModel(BaseModel):
         # supervision are constructed on the label-patch axis.
         event_out=self.forward(backbone_feats,t,event_diffused,event_gt,boundary_gt)
         terms=decoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion)
-        self.last_patch_supervision=dict(frame_length=event_gt.shape[-1],patch_length=target.shape[-1],tail_length=int(weights[-1].item()),ce_denominator=float(weights.sum().item()),adjacent_denominator=float(weights[1:].sum().item()),boundary_sigma=.625,noise_shape=list(noise.shape),losses={k:float(v.detach()) for k,v in terms.items()})
+        self.last_patch_supervision=dict(frame_length=event_gt.shape[-1],patch_length=target.shape[-1],tail_length=int(weights[-1].item()),ce_denominator=float(weights.sum().item()),adjacent_denominator=float(weights[1:].sum().item()),boundary_sigma=PATCH_SIGMA,noise_shape=list(noise.shape),losses={k:float(v.detach()) for k,v in terms.items()})
         return dict(encoder_ce_loss=encoder_ce_loss,encoder_mse_loss=encoder_mse_loss,encoder_boundary_loss=torch.tensor(0,device=self.device),**terms)
 
     @torch.no_grad()
@@ -288,7 +309,7 @@ class _PatchDiffusionModel(BaseModel):
         generator=None
         if seed is not None:
             generator=torch.Generator(device=self.device);generator.manual_seed(int(seed))
-        shape=(video_feats.shape[0],self.num_classes,(video_feats.shape[2]+3)//4)
+        shape=(video_feats.shape[0],self.num_classes,(video_feats.shape[2]+PATCH_SIZE-1)//PATCH_SIZE)
         total_timesteps,sampling_timesteps,eta=self.num_timesteps,self.sampling_timesteps,self.ddim_sampling_eta
         times=torch.linspace(-1,total_timesteps-1,steps=sampling_timesteps+1)
         times=list(reversed(times.int().tolist()));time_pairs=list(zip(times[:-1],times[1:]))
@@ -305,11 +326,11 @@ class _PatchDiffusionModel(BaseModel):
             noise=torch.randn(x_time.shape,device=self.device,dtype=x_time.dtype,generator=generator)
             x_time=x_start*alpha_next.sqrt()+c*pred_noise+sigma*noise
         x_return=denormalize(x_return,self.scale)
-        return x_return.repeat_interleave(4,dim=-1)[:,:,:video_feats.shape[-1]]
+        return x_return.repeat_interleave(PATCH_SIZE,dim=-1)[:,:,:video_feats.shape[-1]]
 
 
-# mamba_decoder_model.py
-"""4-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
+# Parallel conditional denoising
+"""6-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
 import os
 import torch
 from torch import nn
@@ -321,6 +342,11 @@ from causal_conv1d import causal_conv1d_fn
 from model import MixedConvAttentionLayerV2
 P4Base = _PatchDiffusionModel
 
+import json
+from pathlib import Path
+_SPEC=json.loads((Path(__file__).parent/'experiment.json').read_text())
+DEPTH=4 if os.environ.get('M1_CHECK_BASELINE')=='1' else _SPEC['decoder_layers']
+_DECODER_DILATIONS=[1,1,2,4,8,16][:DEPTH]
 CALLS={'decoder_scan24':0,'conditioned_scan':0}
 
 def scan(m,hidden,delta_add=None):
@@ -364,11 +390,11 @@ class MambaCALayer(MixedConvAttentionLayerV2):
 class _ParallelDiffusionModel(P4Base):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        self.decoder.module.layers=nn.ModuleList(list(self.decoder.module.layers)[:4])
-        for i,(layer,d) in enumerate(zip(self.decoder.module.layers,[1,1,2,4])):
+        self.decoder.module.layers=nn.ModuleList(list(self.decoder.module.layers)[:DEPTH])
+        for i,(layer,d) in enumerate(zip(self.decoder.module.layers,_DECODER_DILATIONS)):
             layer.__class__=MambaCALayer
             del layer.conv_block
-            layer.dilation=d;layer.padding=3*d;layer.attn_indices=None
+            layer.dilation=d;layer.padding=(layer.kernel_size//2)*d;layer.attn_indices=None
             with torch.random.fork_rng(devices=[]):
                 torch.random.default_generator.manual_seed(420170+i)
                 layer.mamba_ln=nn.LayerNorm(24,eps=1e-5)

@@ -1,7 +1,7 @@
 import os,sys,json,hashlib,copy,random
 from pathlib import Path
 ROOT=Path(__file__).resolve().parent
-sys.path[:0]=[str(ROOT.parents[1]/'third_party/mamba'),str(ROOT.parents[1]/'third_party/causal-conv1d')]
+sys.path[:0]=[str(ROOT.parents[2]/'third_party/mamba'),str(ROOT.parents[2]/'third_party/causal-conv1d')]
 os.environ.setdefault('CUBLAS_WORKSPACE_CONFIG',':4096:8')
 import numpy as np
 import torch
@@ -36,7 +36,7 @@ def configure(seed=42):
     set_random_seed(seed);formal_policy();torch.set_num_threads(2)
 
 def construct(c=None):
-    from main import Trainer
+    from trainer import Trainer
     c=c or cfg();data=Path(c['root_data_dir'])/'breakfast'
     events=[l.split()[1] for l in (data/'mapping.txt').read_text().splitlines()]
     return Trainer(copy.deepcopy(c['encoder_params']),copy.deepcopy(c['decoder_params']),copy.deepcopy(c['diffusion_params']),events,1,True,True,c['postprocess'],torch.device('cuda'))

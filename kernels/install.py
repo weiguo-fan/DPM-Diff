@@ -40,10 +40,10 @@ def main():
                     str(out)], check=True)
     for name, binary in binaries.items():
         for dataset in ("50salads", "gtea", "breakfast"):
-            for existing in (ROOT / "engines" / dataset).glob(f"{name}*.so"):
+            for existing in (ROOT / "dpm_diff" / "profiles" / dataset).glob(f"{name}*.so"):
                 if existing.name != binary.name:
                     raise RuntimeError(f"Remove incompatible extension first: {existing}")
-            shutil.copy2(binary, ROOT / "engines" / dataset / binary.name)
+            shutil.copy2(binary, ROOT / "dpm_diff" / "profiles" / dataset / binary.name)
     print("Installed Selective Scan, deterministic Scan backward, and causal-conv1d extensions")
 
 if __name__ == "__main__":

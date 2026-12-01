@@ -10,7 +10,8 @@ from scipy.ndimage import generic_filter
 
 def load_config_file(config_file):
 
-    all_params = json.load(open(config_file))
+    with open(config_file, encoding="utf-8") as stream:
+        all_params = json.load(stream)
 
     if 'result_dir' not in all_params:
         all_params['result_dir'] = 'result'
@@ -38,17 +39,6 @@ def load_config_file(config_file):
     return all_params
 
 
-def set_random_seed(seed):
-    random.seed(seed)
-    torch.manual_seed(seed)
-    torch.cuda.manual_seed_all(seed)
-    torch.backends.cudnn.deterministic = True
-    torch.backends.cudnn.benchmark = False
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = False
-    torch.backends.cuda.matmul.allow_tf32 = False
-    torch.backends.cudnn.allow_tf32 = False
-    np.random.seed(seed)
 
 
 def mode_filter(x, size):

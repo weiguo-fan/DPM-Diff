@@ -1,7 +1,7 @@
 import sys
 from pathlib import Path
 ROOT_PRIVATE=Path(__file__).resolve().parent
-sys.path[:0]=[str(ROOT_PRIVATE.parents[1]/'third_party/mamba'),str(ROOT_PRIVATE.parents[1]/'third_party/causal-conv1d')]
+sys.path[:0]=[str(ROOT_PRIVATE.parents[2]/'third_party/mamba'),str(ROOT_PRIVATE.parents[2]/'third_party/causal-conv1d')]
 # GPU visibility and dataset selection are configured by the top-level entrypoint.
 import os
 if __name__ == '__main__' and os.environ.get('LDF_REPLACEMENT_MANUAL_LAUNCH') != '1':

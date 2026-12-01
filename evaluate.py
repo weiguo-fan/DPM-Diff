@@ -9,10 +9,12 @@ from entrypoints import CLASSES, cli, read
 def evaluate(config_file, weights, video_index=None):
     import numpy as np
     import torch
-    from main import Trainer, formal_policy, set_random_seed
+    from trainer import Trainer, formal_policy, set_random_seed
     from dataset import get_data_dict, VideoFeatureDataset
 
-    c = read(Path(config_file))
+    from utils import load_config_file
+
+    c = load_config_file(config_file)
     if not torch.cuda.is_available():
         raise RuntimeError("Evaluation requires the compatible Linux CUDA runtime described in README.md")
     device = torch.device("cuda:0")
