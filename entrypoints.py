@@ -102,18 +102,17 @@ def cli(training):
     config_path = output / "run_config.json"
     config_path.write_text(json.dumps(config, indent=2) + "\n", encoding="utf-8")
     engine = ROOT / "dpm_diff" / "profiles" / args.dataset
-    env = dict(os.environ, CUDA_VISIBLE_DEVICES=str(args.device), PYTHONHASHSEED=str(args.seed),
+    env = dict(os.environ, DPM_DIFF_DATASET=args.dataset, CUDA_VISIBLE_DEVICES=str(args.device), PYTHONHASHSEED=str(args.seed),
                EXPERIMENT_SEED=str(args.seed), CUBLAS_WORKSPACE_CONFIG=":4096:8",
                PATCH_MANUAL_LAUNCH="1", LDF_REPLACEMENT_MANUAL_LAUNCH="1",
                MAMBA_DECODER_VARIANT="M1", REPRO_REGULAR_GATHER="1",
                REPRO_SCAN_IMPLEMENTATION="private_store",
                REPRO_BACKEND="deterministic")
-    paths = [engine, ROOT / "dpm_diff", ROOT / "third_party/mamba", ROOT / "third_party/causal-conv1d",
-             ROOT / "dpm_diff"]
+    paths = [ROOT / "dpm_diff", ROOT / "third_party/mamba", ROOT / "third_party/causal-conv1d"]
     env.pop("M1_CHECK_BASELINE", None)
     env["PYTHONPATH"] = os.pathsep.join(str(path) for path in paths)
     if training:
-        command = [sys.executable, str(engine / "trainer.py"), "--config", str(config_path), "--device", "0"]
+        command = [sys.executable, str(ROOT / "dpm_diff/trainer.py"), "--config", str(config_path), "--device", "0"]
     else:
         command = [sys.executable, str(ROOT / "evaluate.py"), "--engine", str(config_path), str(weight.resolve())]
         if args.video_index is not None:

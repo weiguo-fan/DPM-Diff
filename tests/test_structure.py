@@ -9,11 +9,12 @@ ROOT = Path(__file__).resolve().parents[1]
 
 class SourceLayoutTests(unittest.TestCase):
     def test_formal_profiles_and_shared_vendor(self):
+        for name in ('model', 'dataset', 'trainer', 'utils', 'ops'):
+            self.assertTrue((ROOT / 'dpm_diff' / (name + '.py')).is_file())
         for dataset in ('50salads', 'gtea', 'breakfast'):
             profile = ROOT / 'dpm_diff/profiles' / dataset
-            self.assertTrue((profile / 'network.py').is_file())
-            self.assertTrue((profile / 'trainer.py').is_file())
-            self.assertFalse((profile / 'third_party').exists())
+            self.assertTrue((profile / 'experiment.json').is_file())
+            self.assertFalse(list(profile.glob('*.py')))
         self.assertTrue((ROOT / 'third_party/mamba/mamba_ssm').is_dir())
         self.assertTrue((ROOT / 'third_party/causal-conv1d/causal_conv1d').is_dir())
 
@@ -28,7 +29,7 @@ class SourceLayoutTests(unittest.TestCase):
 
     def test_training_defaults_for_sparse_breakfast_configs(self):
         # The configuration loader is a pure JSON function; test it without CUDA.
-        tree = ast.parse((ROOT / 'dpm_diff/shared_utils.py').read_text(encoding='utf-8'))
+        tree = ast.parse((ROOT / 'dpm_diff/utils.py').read_text(encoding='utf-8'))
         function = next(n for n in tree.body if isinstance(n, ast.FunctionDef)
                         and n.name == 'load_config_file')
         namespace = {'json': json}

@@ -18,13 +18,15 @@ def main():
     parser.add_argument('--dataset',choices=['50salads','gtea','breakfast'],required=True)
     parser.add_argument('--data-root',type=Path,required=True)
     parser.add_argument('--device',default='0')
+    parser.add_argument('--seed',type=int,default=43)
+    parser.add_argument('--split',type=int)
     args=parser.parse_args()
     results=[]
     with tempfile.TemporaryDirectory(prefix='dpm-diff-equivalence-') as directory:
         for name,root in [('reference',args.reference),('candidate',args.candidate)]:
             command=[sys.executable,__file__,'--worker',str(root.resolve()),args.dataset,
                      str(Path(directory)/name),'--data-root',str(args.data_root.resolve()),
-                     '--device',args.device,'--weights-root',str(args.candidate.resolve()/'trained_models')]
+                     '--device',args.device,'--seed',str(args.seed),'--split',str(args.split or (3 if args.dataset == 'breakfast' else 2)),'--weights-root',str(args.candidate.resolve()/'trained_models')]
             result=subprocess.run(command,stdout=subprocess.PIPE,stderr=subprocess.STDOUT,text=True)
             if result.returncode:
                 raise RuntimeError(name+' probe failed:\n'+result.stdout[-6000:])
@@ -51,11 +53,15 @@ def worker():
     p.add_argument('--data-root',type=Path,required=True)
     p.add_argument('--device',default='0')
     p.add_argument('--weights-root',type=Path,required=True)
+    p.add_argument('--seed',type=int,default=43)
+    p.add_argument('--split',type=int,default=2)
     a = p.parse_args()
     r = a.root.resolve()
     d = a.dataset
     engine = (r / 'dpm_diff/profiles' / d) if (r/'dpm_diff/profiles'/d).exists() else r/'engines'/d
-    os.environ.update(CUDA_VISIBLE_DEVICES=a.device, PYTHONHASHSEED='42', EXPERIMENT_SEED='42',
+    if (r/'dpm_diff/trainer.py').exists():
+        engine=r/'dpm_diff'
+    os.environ.update(DPM_DIFF_DATASET=d, CUDA_VISIBLE_DEVICES=a.device, PYTHONHASHSEED='42', EXPERIMENT_SEED='42',
                       CUBLAS_WORKSPACE_CONFIG=':4096:8', PATCH_MANUAL_LAUNCH='1',
                       LDF_REPLACEMENT_MANUAL_LAUNCH='1', MAMBA_DECODER_VARIANT='M1',
                       REPRO_REGULAR_GATHER='1', REPRO_SCAN_IMPLEMENTATION='private_store',
@@ -70,19 +76,24 @@ def worker():
     else:
         from main import Trainer, formal_policy, set_random_seed
     from dataset import get_data_dict, VideoFeatureDataset
-    from patch_ops import patches, overlap_add
+    if (engine/'ops.py').exists():
+        from ops import patches, overlap_add, p4
+        from model import pool_condition, patch_targets
+    else:
+        from patch_ops import patches, overlap_add
+        from p0_vote import p4
     if (engine/"network.py").exists():
         from network import pool_condition, patch_targets
-    else:
+    elif not (engine/'ops.py').exists():
         from patch_label_model import pool_condition, patch_targets
-    from p0_vote import p4
 
     torch.set_num_threads(2)
     formal_policy()
     data = a.data_root / d
     events = np.loadtxt(data/'mapping.txt', dtype=str)[:,1].tolist()
-    split = 3 if d == 'breakfast' else 1
-    c = json.loads((r/f'configs/seed42/{d}/S{split}.json').read_text())
+    split = a.split
+    seed = a.seed
+    c = json.loads((r/f'configs/seed{seed}/{d}/S{split}.json').read_text())
 
     def digest(value):
         h = hashlib.sha256()
@@ -111,16 +122,16 @@ def worker():
                        selected['temporal_aug'],selected['set_sampling_seed'],selected['postprocess'],torch.device('cuda'))
 
     results={'initialization':[]}
-    for seed in range(41,46):
-        t=trainer(seed)
-        results['initialization'].append(dict(seed=seed,state=digest(t.model.state_dict()),
+    for initial_seed in range(41,46):
+        t=trainer(initial_seed)
+        results['initialization'].append(dict(seed=initial_seed,state=digest(t.model.state_dict()),
             parameters=list(t.model.named_parameters()) and [n for n,v in t.model.named_parameters()],
             buffers=[n for n,v in t.model.named_buffers()],rng=digest(rng())))
         del t
 
-    t=trainer(42)
-    weight=a.weights_root/f'seed42/{d}/S{split}.model'
-    record=next(x for x in json.loads((r/'trained_models/index.json').read_text())['models'] if (x['dataset'],x['seed'],x['split'])==(d,42,split))
+    t=trainer(seed)
+    weight=a.weights_root/f'seed{seed}/{d}/S{split}.model'
+    record=next(x for x in json.loads((r/'trained_models/index.json').read_text())['models'] if (x['dataset'],x['seed'],x['split'])==(d,seed,split))
     assert hashlib.sha256(weight.read_bytes()).hexdigest()==record['sha256']
     t.model.load_state_dict(torch.load(weight,map_location='cpu'),strict=True)
     t.model.cuda().eval()
@@ -161,7 +172,7 @@ def worker():
     short=ShortDataset()
 
     def train(folder,epochs):
-        t=trainer(42)
+        t=trainer(seed)
         # Inference is checked independently; exclude scheduled full-dataset evaluation
         # from this bounded optimizer/resume comparison, identically on both versions.
         t.test=lambda *args,**kwargs: dict(Acc=0.,Edit=0.,**{'F1@10':0.,'F1@25':0.,'F1@50':0.})
@@ -177,7 +188,7 @@ def worker():
         try:
             t.train(short,short,short,c['loss_weights'],c['class_weighting'],c['soft_label'],
                 epochs,c['batch_size'],c['learning_rate'],c['weight_decay'],str(data/'groundTruth'),
-                str(folder),c['log_freq'],False,random_seed=42)
+                str(folder),c['log_freq'],False,random_seed=seed)
         finally:torch.optim.Adam.step=original
         state=torch.load(folder/'latest.pt',map_location='cpu')
         keys=['model','optimizer','epoch','step','rng_state','gradient_accumulation']

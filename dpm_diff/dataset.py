@@ -5,7 +5,7 @@ import numpy as np
 from tqdm import tqdm
 from torch.utils.data import Dataset
 from scipy.interpolate import interp1d
-from utils import get_labels_start_end_time
+from utils import get_labels_start_end_time, DATASET
 from scipy.ndimage import gaussian_filter1d
 
 def get_data_dict(feature_dir, label_dir, video_list, event_list, sample_rate=4, temporal_aug=True, boundary_smooth=None):
@@ -89,7 +89,8 @@ def get_boundary_seq(event_seq, boundary_smooth=None):
 
     _, start_times, end_times = get_labels_start_end_time([str(int(i)) for i in event_seq])
     boundaries = start_times[1:]
-    if not boundaries:return boundary_seq
+    if DATASET == "breakfast" and not boundaries:
+        return boundary_seq
     assert min(boundaries) > 0
     boundary_seq[boundaries] = 1
     boundary_seq[[i-1 for i in boundaries]] = 1
@@ -135,6 +136,8 @@ class VideoFeatureDataset(Dataset):
         
         self.data_dict = data_dict
         self.class_num = class_num
+        if DATASET == "gtea":
+            self.num_classes = class_num
         self.mode = mode
         self.video_list = [i for i in self.data_dict.keys()]
         
@@ -175,7 +178,11 @@ class VideoFeatureDataset(Dataset):
             feature = feature.T   # F x T
 
             boundary = boundary.unsqueeze(0)
-            if boundary.max()>0:boundary = boundary / boundary.max()  # no mutation of shared dataset
+            if DATASET == "breakfast":
+                if boundary.max() > 0:
+                    boundary = boundary / boundary.max()  # Do not mutate the stored target.
+            else:
+                boundary /= boundary.max()
             
         if self.mode == 'test':
 
@@ -188,5 +195,3 @@ class VideoFeatureDataset(Dataset):
             boundary = [i.unsqueeze(0).unsqueeze(0) for i in boundary]   # [1 x 1 x T]  
 
         return feature, label, boundary, video
-
-    
