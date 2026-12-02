@@ -444,7 +444,7 @@ run_identity = {
     "breakfast": breakfast_run_identity,
 }.get(DATASET)
 
-"""Observations only for finite anomalies; no clipping or optimizer changes."""
+# Breakfast training monitor.
 
 import os,json,math,statistics,shutil
 

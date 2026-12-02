@@ -1,4 +1,4 @@
-"""Training and evaluation, retaining each dataset's accumulation and resume protocol."""
+"""Training and evaluation for 50Salads, GTEA, and Breakfast."""
 import os, sys, json, copy, random, time, argparse
 from pathlib import Path
 import numpy as np

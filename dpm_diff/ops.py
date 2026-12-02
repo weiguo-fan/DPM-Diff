@@ -45,7 +45,7 @@ def p4(y):
     return out,stats
 
 
-"""Strict local masked softmax; invalid keys never enter the denominator."""
+# Strict masked softmax.
 import torch
 CALLS=0
 
@@ -59,7 +59,7 @@ def strict_masked_softmax(scores, valid, dim=-1):
     return safe.softmax(dim=dim).masked_fill(~valid,0.)
 
 
-"""Exact boundary BCE in log space; previous prediction is stop-gradient."""
+# Boundary BCE with a stop-gradient previous prediction.
 import torch
 
 IMPLEMENTATION = 'fp32_logdomain_exclusive_complement_v1'

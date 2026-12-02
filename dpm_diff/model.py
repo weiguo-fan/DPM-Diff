@@ -1,7 +1,4 @@
-"""Formal encoders, parallel Mamba-CA decoders, and label diffusion.
-
-Dataset-specific subclasses preserve their original construction and loss order.
-"""
+"""Patch-Mamba video encoding and parallel Mamba-CA label diffusion."""
 
 from ops import normalize_qk, strict_masked_softmax
 
@@ -249,7 +246,6 @@ class BaseDiffusionModel(nn.Module):
         return event_out
 
 
-
 class MultiScaleDilatedDepthwiseFrontend(nn.Module):
     """Multi-scale dilated local temporal frontend placed immediately before Mamba."""
 
@@ -277,8 +273,6 @@ class MultiScaleDilatedDepthwiseFrontend(nn.Module):
         if output.shape != x.shape:
             raise AssertionError('MSDW-TCN frontend changed the input shape.')
         return output
-
-
 
 
 class ResidualGroupwiseLDF(nn.Module):
@@ -604,7 +598,7 @@ from utils import DATASET
 
 from ops import patches, overlap_add, p4, boundary_elementwise
 
-"""Formal dataset model, preserving construction order and checkpoint keys."""
+# Shared 64-channel video encoder.
 
 from torch import nn
 
@@ -652,7 +646,7 @@ class GRNEncoderBlock64(SharedBiMambaBlock):
         fused=self.fusion(torch.cat([forward,backward],dim=-1)).transpose(1,2)
         return x+self.dropout(self.replacement(fused))
 
-"""Video patch embedding, six encoder blocks, and overlap-add feature recovery."""
+# Video patch embedding and overlap-add recovery.
 
 import sys
 
@@ -727,7 +721,6 @@ class PatchVideoModel64(BaseDiffusionModel):
 
     def get_position_statistics(self):return []
 
-"""Pure Patch-Mamba: six Patch-axis G8 LDFs replaced with temporal GRN."""
 
 class GRNVideoModel64(PatchVideoModel64):
     def __init__(self, *args, **kwargs):
@@ -761,7 +754,7 @@ class GRNVideoModel64(PatchVideoModel64):
             rows.append(row)
         return rows
 
-"""P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
+# 50Salads label diffusion and supervision.
 
 from torch.nn import functional as F
 
@@ -889,7 +882,7 @@ class SaladsPatchDiffusionModel(GRNVideoModel64):
         x_return=denormalize(x_return,self.scale)
         return x_return.repeat_interleave(4,dim=-1)[:,:,:video_feats.shape[-1]]
 
-"""4-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
+# 50Salads parallel denoising decoder.
 
 import os
 
@@ -974,7 +967,6 @@ class SaladsParallelDiffusionModel(SaladsPatchDiffusionModel):
                 rows.append(row)
         return rows
 
-"""Original initialization and parameter-free channel normalization before logits."""
 
 class PatchChannelNorm(nn.Module):
     def __init__(self,channels):
@@ -988,13 +980,8 @@ class SaladsDiffusionModel(SaladsParallelDiffusionModel):
         self.decoder.conv_out.register_forward_pre_hook(self._head_input)
     def _head_input(self,module,args):return (self.decoder.head_norm(args[0]),)
 
-"""Formal dataset model, preserving construction order and checkpoint keys."""
 
-"""Video patch embedding, six encoder blocks, and overlap-add feature recovery."""
-
-"""Pure Patch-Mamba: six Patch-axis G8 LDFs replaced with temporal GRN."""
-
-"""P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
+# GTEA label diffusion and supervision.
 
 import json,os
 
@@ -1142,7 +1129,7 @@ class GTEAPatchDiffusionModel(GRNVideoModel64):
         x_return=denormalize(x_return,self.scale)
         return x_return.repeat_interleave(GTEAPATCH_SIZE,dim=-1)[:,:,:video_feats.shape[-1]]
 
-"""6-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
+# GTEA parallel denoising decoder.
 
 import json
 
@@ -1185,7 +1172,6 @@ class GTEAParallelDiffusionModel(GTEAPatchDiffusionModel):
                 rows.append(row)
         return rows
 
-"""Original initialization and parameter-free channel normalization before logits."""
 
 class GTEADiffusionModel(GTEAParallelDiffusionModel):
     def __init__(self,*args,**kwargs):
@@ -1194,7 +1180,7 @@ class GTEADiffusionModel(GTEAParallelDiffusionModel):
         self.decoder.conv_out.register_forward_pre_hook(self._head_input)
     def _head_input(self,module,args):return (self.decoder.head_norm(args[0]),)
 
-"""Formal dataset model, preserving construction order and checkpoint keys."""
+# Breakfast video encoder.
 
 class BreakfastTemporalGRN(nn.Module):
     def __init__(self,channels):
@@ -1258,7 +1244,7 @@ class BreakfastGRNVideoModel(BreakfastPatchVideoModel):
             layer.residual_groupwise_ldf=None;layer.mamba_mode='bi'
             layer.replacement=BreakfastTemporalGRN(256);layer.__class__=BreakfastReplacementBlock
 
-"""P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
+# Breakfast label diffusion and supervision.
 
 BreakfastLABEL_BASE_DILATIONS=(1,1,1,2,4,8,16,32)
 
@@ -1365,7 +1351,7 @@ class BreakfastPatchDiffusionModel(BreakfastGRNVideoModel):
         x_return=denormalize(x_return,self.scale)
         return x_return.repeat_interleave(4,dim=-1)[:,:,:video_feats.shape[-1]]
 
-"""8-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
+# Breakfast parallel denoising decoder.
 
 class BreakfastParallelDiffusionModel(BreakfastPatchDiffusionModel):
     def __init__(self,*args,**kwargs):
@@ -1394,7 +1380,6 @@ class BreakfastParallelDiffusionModel(BreakfastPatchDiffusionModel):
                 rows.append(row)
         return rows
 
-"""Original initialization and parameter-free channel normalization before logits."""
 
 class BreakfastDiffusionModel(BreakfastParallelDiffusionModel):
     def __init__(self,*args,**kwargs):

@@ -1,4 +1,4 @@
-"""Build and install the three CUDA extensions used by the dataset engines."""
+"""Build and install Selective Scan and causal-conv1d CUDA extensions."""
 import argparse
 import os
 from pathlib import Path
