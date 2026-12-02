@@ -46,7 +46,7 @@ Download the I3D features and annotations for 50Salads, GTEA, and Breakfast prov
 
 [Download from MEGA](https://mega.nz/#!O6wXlSTS!wcEoDT4Ctq5HRq_hV-aWeVF1_JB3cacQBQqOLjCIbc8) | [Download from Zenodo](https://zenodo.org/records/3625992)
 
-Extract the downloaded data into the `datasets` directory:
+Extract the downloaded archive, rename the extracted data folder to `datasets`, and place it in the repository root:
 
 ```text
 DPM-Diff/
@@ -98,6 +98,8 @@ python evaluate.py --dataset breakfast --seed 42 --split 1 --data-root datasets 
 ```
 
 The corresponding pretrained model is loaded automatically. To evaluate a custom checkpoint, specify `--weights PATH`.
+
+To reproduce the results in the paper, evaluate all splits for each of the five random seeds and average the results across seeds.
 
 ## Training
 
