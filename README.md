@@ -135,4 +135,4 @@ Our implementation is based on [DiffAct](https://github.com/Finspire13/DiffAct),
 
 ## License
 
-Third-party license notices are retained in the corresponding directories. A release license for the new DPM-Diff code and pretrained models has not yet been specified.
+The DPM-Diff source code is released under the MIT License. Third-party components remain subject to their respective licenses.
