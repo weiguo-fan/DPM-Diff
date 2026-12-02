@@ -1,12 +1,21 @@
 """Metrics, configuration I/O, and dataset-specific random seed setup."""
+
 import os
+
 import json
+
 import random
+
 import torch
+
 import math
+
 import numpy as np
+
 from scipy import stats
+
 from matplotlib import pyplot as plt
+
 from scipy.ndimage import generic_filter
 
 def load_config_file(config_file):
@@ -39,17 +48,12 @@ def load_config_file(config_file):
 
     return all_params
 
-
-
-
 def mode_filter(x, size):
     def modal(P):
         mode = stats.mode(P)
         return mode.mode[0]
     result = generic_filter(x, modal, size)
     return result
-
-############# Modified from ASFormer/MSTCN #################
 
 def read_file(path):
     with open(path, 'r') as f:
@@ -77,7 +81,6 @@ def get_labels_start_end_time(frame_wise_labels, bg_class=["background"]):
         ends.append(i)
     return labels, starts, ends
 
-
 def levenstein(p, y, norm=False):
     m_row = len(p)    
     n_col = len(y)
@@ -103,12 +106,11 @@ def levenstein(p, y, norm=False):
  
     return score
 
- 
 def edit_score(recognized, ground_truth, norm=True, bg_class=["background"]):
     P, _, _ = get_labels_start_end_time(recognized, bg_class)
     Y, _, _ = get_labels_start_end_time(ground_truth, bg_class)
     return levenstein(P, Y, norm)
- 
+
 def f_score(recognized, ground_truth, overlap, bg_class=["background"]):
     p_label, p_start, p_end = get_labels_start_end_time(recognized, bg_class)
     y_label, y_start, y_end = get_labels_start_end_time(ground_truth, bg_class)
@@ -132,7 +134,6 @@ def f_score(recognized, ground_truth, overlap, bg_class=["background"]):
             fp += 1
     fn = len(y_label) - sum(hits)
     return float(tp), float(fp), float(fn)
- 
 
 def func_eval(label_dir, pred_dir, video_list):
     
@@ -181,9 +182,6 @@ def func_eval(label_dir, pred_dir, video_list):
  
     return acc, edit, f1s
 
-
-############# Visualization #################
-
 def plot_barcode(class_num, gt=None, pred=None, show=True, save_file=None):
 
     if class_num <= 10:
@@ -218,10 +216,12 @@ def plot_barcode(class_num, gt=None, pred=None, show=True, save_file=None):
     plt.close(fig)
 
 import os
-from pathlib import Path
-DATASET = os.environ.get("DPM_DIFF_DATASET", "50salads")
-PROFILE_ROOT = Path(__file__).resolve().parent / "profiles" / DATASET
 
+from pathlib import Path
+
+DATASET = os.environ.get("DPM_DIFF_DATASET", "50salads")
+
+PROFILE_ROOT = Path(__file__).resolve().parent / "profiles" / DATASET
 
 def seed_50salads(seed):
     random.seed(seed)
@@ -259,17 +259,15 @@ def seed_breakfast(seed):
 
 set_random_seed = {"50salads": seed_50salads, "gtea": seed_gtea, "breakfast": seed_breakfast}[DATASET]
 
-
 import time, hashlib
 
-
-def Saladsatomic_save(state, path):
+def atomic_save(state, path):
     path = Path(path)
     temporary = path.with_name(path.name+'.tmp')
     torch.save(state, temporary)
     os.replace(temporary, path)
 
-def Saladsfinite_guard(model, optimizer, phase):
+def salads_finite_guard(model, optimizer, phase):
     entries = [(n, p.grad) for n, p in model.named_parameters() if p.grad is not None] if phase == 'gradient' else list(model.named_parameters())
     if phase != 'gradient':
         entries += [(f'Adam.{i}.{k}', v) for i, s in enumerate(optimizer.state.values()) for k, v in s.items() if torch.is_tensor(v)]
@@ -282,18 +280,18 @@ def Saladsfinite_guard(model, optimizer, phase):
         if bad:
             raise FloatingPointError(f'{phase}: {bad}')
 
-def Saladsrecord_video(model, result_dir, epoch, step, video):
+def salads_record_video(model, result_dir, epoch, step, video):
     # Per-sample GRN diagnostics are disabled.
     return None
 
-def Saladsrecord_epoch(result_dir, epoch, loss, started):
+def record_epoch(result_dir, epoch, loss, started):
     row = dict(epoch=epoch, loss=loss, training_seconds=time.monotonic()-started,
                peak_allocated_bytes=torch.cuda.max_memory_allocated(),
                peak_reserved_bytes=torch.cuda.max_memory_reserved())
     with (Path(result_dir)/'epoch_diagnostics.jsonl').open('a') as f:
         f.write(json.dumps(row, allow_nan=False)+'\n')
 
-def Saladsformal_policy():
+def formal_policy():
     # Use deterministic cuDNN kernels and disable TF32 for convolutions and matmul.
     torch.backends.cudnn.allow_tf32 = False
     torch.backends.cuda.matmul.allow_tf32 = False
@@ -302,11 +300,11 @@ def Saladsformal_policy():
     torch.use_deterministic_algorithms(False)
     print('Numerical settings: conv/matmul TF32 off; cuDNN deterministic; global deterministic algorithms off', flush=True)
 
-def Saladsrun_identity():
+def salads_run_identity():
     import hashlib
     return hashlib.sha256((PROFILE_ROOT/'runtime_manifest.json').read_bytes()).hexdigest()
 
-def Saladsfirst_update(model,optimizer,result_dir,epoch,step):
+def salads_first_update(model,optimizer,result_dir,epoch,step):
     p=Path(result_dir)/'first_update.json'
     if p.exists():return
     import ops,selective_scan_private_cuda
@@ -316,36 +314,36 @@ def Saladsfirst_update(model,optimizer,result_dir,epoch,step):
     t=p.with_suffix('.tmp');t.write_text(json.dumps(row,indent=2));os.replace(t,p)
     print('FIRST_ADAM_UPDATE',step,flush=True)
 
-def Saladsprotection_state(model,optimizer,epoch,step,generator,video,losses):
+def salads_protection_state(model,optimizer,epoch,step,generator,video,losses):
     import random,numpy as np
-    return dict(experiment_identity=Saladsrun_identity(),model=model.state_dict(),optimizer=optimizer.state_dict(),epoch=epoch,step=step,
+    return dict(experiment_identity=salads_run_identity(),model=model.state_dict(),optimizer=optimizer.state_dict(),epoch=epoch,step=step,
       rng_state=dict(python=random.getstate(),numpy=np.random.get_state(),torch=torch.get_rng_state(),cuda=torch.cuda.get_rng_state_all(),loader_generator=generator.get_state()),
       gradient_accumulation=dict(pending_videos=(step-1)%4,gradients={n:p.grad.detach().cpu().clone() for n,p in model.named_parameters() if p.grad is not None}),
       stage='diagnostic_only_before_Adam_not_epoch_resume',video=video,losses={k:float(v.detach()) for k,v in losses.items()})
 
-def Saladsprotected_guard(model,optimizer,phase,result_dir,epoch,step,generator,video,losses):
+def salads_protected_guard(model,optimizer,phase,result_dir,epoch,step,generator,video,losses):
     try:
         if phase=='loss':
             if not all(bool(torch.isfinite(v).all()) for v in losses.values()):raise FloatingPointError('Nonfinite loss')
-        else:Saladsfinite_guard(model,optimizer,phase)
+        else:salads_finite_guard(model,optimizer,phase)
     except BaseException:
-        Saladsatomic_save(Saladsprotection_state(model,optimizer,epoch,step,generator,video,losses),Path(result_dir)/('hard_error_'+phase+'.pt'))
+        atomic_save(salads_protection_state(model,optimizer,epoch,step,generator,video,losses),Path(result_dir)/('hard_error_'+phase+'.pt'))
         raise
 
-def Saladsbefore_update(model,optimizer,result_dir,epoch,step,generator,video,losses):
+def salads_before_update(model,optimizer,result_dir,epoch,step,generator,video,losses):
     value=torch.stack([p.grad.detach().double().square().sum() for p in model.parameters() if p.grad is not None]).sum().sqrt()
     norm=float(value)
     with (Path(result_dir)/'gradient_updates.jsonl').open('a') as f:f.write(json.dumps(dict(epoch=epoch,step=step,global_gradient_norm=norm))+'\n')
     if not __import__('math').isfinite(norm) or norm>=1000:
-        state=Saladsprotection_state(model,optimizer,epoch,step,generator,video,losses);state['global_gradient_norm']=norm
-        Saladsatomic_save(state,Path(result_dir)/'severe_gradient_before_update.pt')
+        state=salads_protection_state(model,optimizer,epoch,step,generator,video,losses);state['global_gradient_norm']=norm
+        atomic_save(state,Path(result_dir)/'severe_gradient_before_update.pt')
         raise FloatingPointError('Global gradient >=1000 or nonfinite; stopped before Adam')
 
-def Breakfastatomic(path,value):
+def breakfast_atomic(path,value):
     path=Path(path);path.parent.mkdir(parents=True,exist_ok=True)
     tmp=path.with_name(path.name+'.tmp');tmp.write_text(json.dumps(value,indent=2,allow_nan=False));os.replace(tmp,path)
 
-def Breakfastdigest(x):
+def breakfast_digest(x):
     h=hashlib.sha256()
     def visit(v):
         if torch.is_tensor(v):
@@ -359,7 +357,7 @@ def Breakfastdigest(x):
         else:h.update(str((type(v).__name__,v)).encode())
     visit(x);return h.hexdigest()
 
-def Breakfastfinite_guard(model, optimizer, phase, extra=None):
+def breakfast_finite_guard(model, optimizer, phase, extra=None):
     entries = [(n, p.grad) for n, p in model.named_parameters() if p.grad is not None] if phase == 'gradient' else list(model.named_parameters())
     if phase != 'gradient':
         entries += [(f'Adam.{i}.{k}', v) for i, s in enumerate(optimizer.state.values()) for k, v in s.items() if torch.is_tensor(v)]
@@ -377,98 +375,82 @@ def Breakfastfinite_guard(model, optimizer, phase, extra=None):
             raise FloatingPointError(f'{phase}: {bad}')
     return None if extra is None else extra_values
 
-def Breakfastrecord_video(model,result_dir,epoch,step,video,total_loss):
+def breakfast_record_video(model,result_dir,epoch,step,video,total_loss):
     # One scalar and sample identity; no costly full-parameter diagnostic reductions.
     row=dict(epoch=epoch,step=step,video=video,accumulation_pending=step%4,loss=float(total_loss.detach()))
     with (Path(result_dir)/'training_trace.jsonl').open('a') as f:f.write(json.dumps(row,allow_nan=False)+'\n')
 
-def Breakfastrecord_first_update(model,optimizer,result_dir,epoch,step):
+def breakfast_record_first_update(model,optimizer,result_dir,epoch,step):
     path=Path(result_dir)/'first_update.json'
     if not path.exists():
         import ops,selective_scan_private_cuda
         assert ops.SCAN_CALLS>0 and ops.GATHER_CALLS>0
         assert Path(selective_scan_private_cuda.__file__).resolve().is_relative_to(Path(__file__).resolve().parent)
-        row=dict(epoch=epoch,completed_update=step//4,videos_seen=step,pid=os.getpid(),model_sha256=Breakfastdigest(model.state_dict()),adam_sha256=Breakfastdigest(optimizer.state_dict()),scan_calls=ops.SCAN_CALLS,gather_calls=ops.GATHER_CALLS,private_scan=selective_scan_private_cuda.__file__,sampling_timesteps=model.sampling_timesteps)
-        Breakfastatomic(path,row)
+        row=dict(epoch=epoch,completed_update=step//4,videos_seen=step,pid=os.getpid(),model_sha256=breakfast_digest(model.state_dict()),adam_sha256=breakfast_digest(optimizer.state_dict()),scan_calls=ops.SCAN_CALLS,gather_calls=ops.GATHER_CALLS,private_scan=selective_scan_private_cuda.__file__,sampling_timesteps=model.sampling_timesteps)
+        breakfast_atomic(path,row)
         print('FIRST_ADAM_UPDATE '+json.dumps(row),flush=True)
 
-def Breakfastrun_identity():
+def breakfast_run_identity():
     import hashlib
     return hashlib.sha256((PROFILE_ROOT/'startup_manifest.json').read_bytes()).hexdigest()
-atomic = {
-    "breakfast": Breakfastatomic,
-}.get(DATASET)
 
-atomic_save = {
-    "50salads": Saladsatomic_save,
-    "gtea": Saladsatomic_save,
-    "breakfast": Saladsatomic_save,
+atomic = {
+    "breakfast": breakfast_atomic,
 }.get(DATASET)
 
 before_update = {
-    "50salads": Saladsbefore_update,
-    "gtea": Saladsbefore_update,
+    "50salads": salads_before_update,
+    "gtea": salads_before_update,
 }.get(DATASET)
 
 digest = {
-    "breakfast": Breakfastdigest,
+    "breakfast": breakfast_digest,
 }.get(DATASET)
 
 finite_guard = {
-    "50salads": Saladsfinite_guard,
-    "gtea": Saladsfinite_guard,
-    "breakfast": Breakfastfinite_guard,
+    "50salads": salads_finite_guard,
+    "gtea": salads_finite_guard,
+    "breakfast": breakfast_finite_guard,
 }.get(DATASET)
 
 first_update = {
-    "50salads": Saladsfirst_update,
-    "gtea": Saladsfirst_update,
-}.get(DATASET)
-
-formal_policy = {
-    "50salads": Saladsformal_policy,
-    "gtea": Saladsformal_policy,
-    "breakfast": Saladsformal_policy,
+    "50salads": salads_first_update,
+    "gtea": salads_first_update,
 }.get(DATASET)
 
 protected_guard = {
-    "50salads": Saladsprotected_guard,
-    "gtea": Saladsprotected_guard,
+    "50salads": salads_protected_guard,
+    "gtea": salads_protected_guard,
 }.get(DATASET)
 
 protection_state = {
-    "50salads": Saladsprotection_state,
-    "gtea": Saladsprotection_state,
-}.get(DATASET)
-
-record_epoch = {
-    "50salads": Saladsrecord_epoch,
-    "gtea": Saladsrecord_epoch,
-    "breakfast": Saladsrecord_epoch,
+    "50salads": salads_protection_state,
+    "gtea": salads_protection_state,
 }.get(DATASET)
 
 record_first_update = {
-    "breakfast": Breakfastrecord_first_update,
+    "breakfast": breakfast_record_first_update,
 }.get(DATASET)
 
 record_video = {
-    "50salads": Saladsrecord_video,
-    "gtea": Saladsrecord_video,
-    "breakfast": Breakfastrecord_video,
+    "50salads": salads_record_video,
+    "gtea": salads_record_video,
+    "breakfast": breakfast_record_video,
 }.get(DATASET)
 
 run_identity = {
-    "50salads": Saladsrun_identity,
-    "gtea": Saladsrun_identity,
-    "breakfast": Breakfastrun_identity,
+    "50salads": salads_run_identity,
+    "gtea": salads_run_identity,
+    "breakfast": breakfast_run_identity,
 }.get(DATASET)
 
-
 """Observations only for finite anomalies; no clipping or optimizer changes."""
-import os,json,math,statistics,shutil
-from pathlib import Path
-import torch
 
+import os,json,math,statistics,shutil
+
+from pathlib import Path
+
+import torch
 
 class SustainedDeterioration(RuntimeError):
     pass

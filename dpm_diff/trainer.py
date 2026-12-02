@@ -5,6 +5,8 @@ import numpy as np
 import torch
 torch.set_num_threads(2)
 from utils import DATASET
+if __name__ == '__main__' and os.environ.get('LDF_REPLACEMENT_MANUAL_LAUNCH') != '1':
+    raise SystemExit('Use train.py with --dataset, --seed, --split, and --device.')
 if DATASET == '50salads':
     os.environ['MAMBA_DECODER_VARIANT'] = 'M1'
 if os.environ.get('REPRO_BACKEND') == 'deterministic':

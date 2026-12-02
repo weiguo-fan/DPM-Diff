@@ -1,12 +1,26 @@
+"""Formal encoders, parallel Mamba-CA decoders, and label diffusion.
+
+Dataset-specific subclasses preserve their original construction and loss order.
+"""
+
 from ops import normalize_qk, strict_masked_softmax
+
 import copy
+
 import math
+
 import torch
+
 import random
+
 import numpy as np
+
 import time as Time
+
 import torch.nn as nn
+
 import torch.nn.functional as F
+
 from scipy.ndimage import gaussian_filter1d
 
 try:
@@ -16,10 +30,6 @@ except ImportError as exc:
         "DPM-Diff requires the vendored Mamba extension. "
         "Run python kernels/install.py before training or testing."
     ) from exc
-
-# Modified from DiffusionDet and pytorch-diffusion-model
-
-########################################################################################
 
 def get_timestep_embedding(timesteps, embedding_dim): # for diffusion model
     # timesteps: batch,
@@ -71,8 +81,6 @@ def normalize(x, scale): # [0,1] > [-scale, scale]
 def denormalize(x, scale): #  [-scale, scale] > [0,1]
     x = ((x / scale) + 1) / 2  
     return x
-
-######################################################################################
 
 class BaseDiffusionModel(nn.Module):
     def __init__(self, encoder_params, decoder_params, diffusion_params, num_classes, device):
@@ -242,44 +250,6 @@ class BaseDiffusionModel(nn.Module):
 
 
 
-
-
-########################################################################################
-# Encoder and Decoder are adapted from ASFormer. 
-# Compared to ASFormer, the main difference is that this version applies attention in a similar manner as dilated temporal convolutions.
-# This difference does not change performance evidently in preliminary experiments.
-
-
-class MultiScaleDepthwiseFrontend(nn.Module):
-    """Lightweight local temporal frontend used before the S6 sequence mixer."""
-
-    def __init__(self, d_model):
-        super().__init__()
-        self.branches = nn.ModuleList([
-            nn.Conv1d(d_model, d_model, kernel_size, padding=kernel_size // 2,
-                      groups=d_model, bias=False)
-            for kernel_size in (1, 3, 5)
-        ])
-        self.project = nn.Conv1d(d_model * len(self.branches), d_model, 1, bias=False)
-        self.activation = nn.GELU()
-
-    def forward(self, x):
-        return self.activation(self.project(torch.cat([branch(x) for branch in self.branches], dim=1)))
-
-
-class SingleDepthwiseFrontend(nn.Module):
-    """Single-kernel local temporal baseline for the multi-scale frontend."""
-
-    def __init__(self, d_model):
-        super().__init__()
-        self.conv = nn.Conv1d(d_model, d_model, kernel_size=3, padding=1,
-                              groups=d_model, bias=False)
-        self.activation = nn.GELU()
-
-    def forward(self, x):
-        return self.activation(self.conv(x))
-
-
 class MultiScaleDilatedDepthwiseFrontend(nn.Module):
     """Multi-scale dilated local temporal frontend placed immediately before Mamba."""
 
@@ -309,35 +279,6 @@ class MultiScaleDilatedDepthwiseFrontend(nn.Module):
         return output
 
 
-class DirectionGate(nn.Module):
-    """Learn a per-timestep direction weight for causal forward/backward features."""
-
-    def __init__(self, d_model):
-        super().__init__()
-        self.proj = nn.Conv1d(d_model * 2, 1, kernel_size=1)
-
-    def forward(self, forward, backward):
-        gate_input = torch.cat([forward, backward], dim=-1).transpose(1, 2)
-        return torch.sigmoid(self.proj(gate_input)).transpose(1, 2)
-
-
-class BackwardDiagonalMask(nn.Module):
-    """Approximate removal of backward self-information by shifting future context."""
-
-    def forward(self, backward):
-        return torch.cat([backward[:, 1:, :], torch.zeros_like(backward[:, :1, :])], dim=1)
-
-
-class DiagonalFusionGate(nn.Module):
-    """Produce per-timestep softmax weights for forward, backward, and fused features."""
-
-    def __init__(self, d_model):
-        super().__init__()
-        self.proj = nn.Conv1d(d_model * 2, 3, kernel_size=1)
-
-    def forward(self, forward, backward):
-        gate_input = torch.cat([forward, backward], dim=-1).transpose(1, 2)
-        return F.softmax(self.proj(gate_input).transpose(1, 2), dim=-1)
 
 
 class ResidualGroupwiseLDF(nn.Module):
@@ -381,116 +322,46 @@ class ResidualGroupwiseLDF(nn.Module):
         }
         return fused
 
-
 class SharedBiMambaBlock(nn.Module):
-    """Temporal Mamba block supporting legacy Bi, uni, causal Bi, and adaptive fusion."""
+    """Shared bidirectional Mamba; retain LDF construction before GRN substitution."""
 
     def __init__(self, d_model, d_state, d_conv, expand, dropout_rate,
                  fusion_type="average", local_frontend="none", mamba_mode="bi",
                  group_count=8, residual_ldf_enabled=False):
         super().__init__()
-        if fusion_type not in {"average", "concat_linear"}:
-            raise ValueError(f"Unsupported fusion_type: {fusion_type}")
-        if local_frontend not in {
-            "none", "single_depthwise", "multiscale_depthwise", "multiscale_dilated_depthwise",
-        }:
-            raise ValueError(f"Unsupported local_frontend: {local_frontend}")
-        if mamba_mode not in {
-            "bi", "uni", "causal_bi", "adaptive_causal",
-            "diagonal_mask", "learnable_diagonal_fusion", "residual_groupwise_ldf",
-        }:
-            raise ValueError(f"Unsupported mamba_mode: {mamba_mode}")
-        if mamba_mode == "adaptive_causal" and fusion_type != "average":
-            raise ValueError("adaptive_causal uses DirectionGate and requires fusion_type='average'")
-        if mamba_mode == "learnable_diagonal_fusion" and fusion_type != "concat_linear":
-            raise ValueError("learnable_diagonal_fusion requires fusion_type='concat_linear'")
-        if mamba_mode == "residual_groupwise_ldf" and fusion_type != "concat_linear":
-            raise ValueError("residual_groupwise_ldf requires fusion_type='concat_linear'")
-        if mamba_mode == "residual_groupwise_ldf" and not residual_ldf_enabled:
-            raise ValueError("residual_groupwise_ldf requires mamba_residual_ldf_enabled=true")
-        if local_frontend == "multiscale_depthwise":
-            self.local_frontend = MultiScaleDepthwiseFrontend(d_model)
-        elif local_frontend == "multiscale_dilated_depthwise":
-            self.local_frontend = MultiScaleDilatedDepthwiseFrontend(d_model)
-        elif local_frontend == "single_depthwise":
-            self.local_frontend = SingleDepthwiseFrontend(d_model)
-        else:
-            self.local_frontend = nn.Identity()
+        if (fusion_type != "concat_linear" or
+                local_frontend != "multiscale_dilated_depthwise" or
+                mamba_mode != "residual_groupwise_ldf" or not residual_ldf_enabled):
+            raise ValueError("Expected the formal MSDW, concat-linear, and LDF initialization settings")
+        self.local_frontend = MultiScaleDilatedDepthwiseFrontend(d_model)
         self.norm = nn.LayerNorm(d_model)
         self.mamba_mode = mamba_mode
         self.fusion_type = fusion_type
-        if mamba_mode in {"bi", "uni", "diagonal_mask", "learnable_diagonal_fusion", "residual_groupwise_ldf"}:
-            # Keep the legacy module name and construction unchanged for checkpoint compatibility.
-            self.mamba = Mamba(
-                d_model=d_model,
-                d_state=d_state,
-                d_conv=d_conv,
-                expand=expand,
-            )
-        else:
-            self.forward_mamba = Mamba(
-                d_model=d_model,
-                d_state=d_state,
-                d_conv=d_conv,
-                expand=expand,
-            )
-            self.backward_mamba = Mamba(
-                d_model=d_model,
-                d_state=d_state,
-                d_conv=d_conv,
-                expand=expand,
-            )
-        self.fusion = nn.Linear(d_model * 2, d_model) if (
-            mamba_mode in {"bi", "causal_bi", "diagonal_mask", "residual_groupwise_ldf"} and fusion_type == "concat_linear"
-        ) else None
-        self.direction_gate = DirectionGate(d_model) if mamba_mode == "adaptive_causal" else None
-        self.backward_diagonal_mask = BackwardDiagonalMask() if mamba_mode == "diagonal_mask" else None
-        self.diagonal_fusion_gate = DiagonalFusionGate(d_model) if mamba_mode == "learnable_diagonal_fusion" else None
-        self.diagonal_fusion = nn.Linear(d_model * 2, d_model) if mamba_mode == "learnable_diagonal_fusion" else None
-        # Preserve the baseline RNG stream for all later encoder/decoder modules.
-        # This permits a same-seed, alpha=0 equality check against concat-linear.
-        if mamba_mode == "residual_groupwise_ldf":
-            rng_state = torch.get_rng_state()
-            self.residual_groupwise_ldf = ResidualGroupwiseLDF(d_model, group_count)
-            torch.set_rng_state(rng_state)
-        else:
-            self.residual_groupwise_ldf = None
+        self.mamba = Mamba(
+            d_model=d_model,
+            d_state=d_state,
+            d_conv=d_conv,
+            expand=expand,
+        )
+        self.fusion = nn.Linear(d_model * 2, d_model)
+        self.direction_gate = None
+        self.backward_diagonal_mask = None
+        self.diagonal_fusion_gate = None
+        self.diagonal_fusion = None
+        rng_state = torch.get_rng_state()
+        self.residual_groupwise_ldf = ResidualGroupwiseLDF(d_model, group_count)
+        torch.set_rng_state(rng_state)
         self.dropout = nn.Dropout(dropout_rate)
 
     def forward(self, x):
         residual = x
         sequence = self.norm(self.local_frontend(x).transpose(1, 2))
-        if self.mamba_mode == "uni":
-            fused = self.mamba(sequence)
-        elif self.mamba_mode in {"bi", "diagonal_mask", "learnable_diagonal_fusion", "residual_groupwise_ldf"}:
-            forward = self.mamba(sequence)
-            backward = torch.flip(self.mamba(torch.flip(sequence, dims=[1])), dims=[1])
-            if self.mamba_mode == "bi":
-                fused = 0.5 * (forward + backward) if self.fusion is None else self.fusion(torch.cat([forward, backward], dim=-1))
-            elif self.mamba_mode == "diagonal_mask":
-                backward = self.backward_diagonal_mask(backward)
-                fused = 0.5 * (forward + backward) if self.fusion is None else self.fusion(torch.cat([forward, backward], dim=-1))
-            elif self.mamba_mode == "residual_groupwise_ldf":
-                baseline = self.fusion(torch.cat([forward, backward], dim=-1))
-                fused = self.residual_groupwise_ldf(forward, backward, baseline)
-            else:
-                weights = self.diagonal_fusion_gate(forward, backward)
-                fused_feature = self.diagonal_fusion(torch.cat([forward, backward], dim=-1))
-                fused = (
-                    weights[..., 0:1] * forward
-                    + weights[..., 1:2] * backward
-                    + weights[..., 2:3] * fused_feature
-                )
-        else:
-            forward = self.forward_mamba(sequence)
-            backward = torch.flip(self.backward_mamba(torch.flip(sequence, dims=[1])), dims=[1])
-            if self.mamba_mode == "causal_bi":
-                fused = 0.5 * (forward + backward) if self.fusion is None else self.fusion(torch.cat([forward, backward], dim=-1))
-            else:
-                alpha = self.direction_gate(forward, backward)
-                fused = alpha * forward + (1.0 - alpha) * backward
+        forward = self.mamba(sequence)
+        backward = torch.flip(self.mamba(torch.flip(sequence, dims=[1])), dims=[1])
+        fused = self.fusion(torch.cat([forward, backward], dim=-1))
+        if self.residual_groupwise_ldf is not None:
+            fused = self.residual_groupwise_ldf(forward, backward, fused)
         return residual + self.dropout(fused.transpose(1, 2))
-
 
 class BiMambaEncoderModule(nn.Module):
     def __init__(self, num_layers, num_f_maps, d_state, d_conv, expand, dropout_rate,
@@ -517,7 +388,6 @@ class BiMambaEncoderModule(nn.Module):
         if feature_layer_indices is None:
             return x
         return x, torch.cat(features, dim=1) if features else None
-
 
 class EncoderModel(nn.Module):
     def __init__(self, num_layers, num_f_maps, input_dim, num_classes, kernel_size, 
@@ -563,8 +433,6 @@ class EncoderModel(nn.Module):
             out = self.conv_out(self.encoder(self.conv_in(x), feature_layer_indices=None))
             return out
 
-
-
 class DecoderModel(nn.Module):
     def __init__(self, input_dim, num_classes,
         num_layers, num_f_maps, time_emb_dim, kernel_size, dropout_rate):
@@ -596,7 +464,6 @@ class DecoderModel(nn.Module):
 
         return event_out
 
-
 class MixedConvAttModuleV2(nn.Module): # for decoder
     def __init__(self, num_layers, num_f_maps, input_dim_cross, kernel_size, dropout_rate, time_emb_dim=None):
         super(MixedConvAttModuleV2, self).__init__()
@@ -617,7 +484,6 @@ class MixedConvAttModuleV2(nn.Module): # for decoder
             x = layer(x, x_cross)
 
         return x
-
 
 class MixedConvAttentionLayerV2(nn.Module):
     
@@ -730,26 +596,19 @@ class MixedConvAttentionLayerV2(nn.Module):
 
         return x + out
 
-
-    
-
-
-
 from pathlib import Path
+
 import os, json
+
 from utils import DATASET
+
 from ops import patches, overlap_add, p4, boundary_elementwise
-
-
-# 50salads model construction and supervision
 
 """Formal dataset model, preserving construction order and checkpoint keys."""
 
-import torch
-
 from torch import nn
 
-def Saladsvalid_input(h, mask):
+def masked_encoder_input(h, mask):
     if h.ndim!=3 or h.shape[1]!=64 or h.shape[2]<1:
         raise ValueError('Expected [B,64,T], T >= 1')
     valid=torch.ones_like(h[:,:1],dtype=torch.bool) if mask is None else mask.bool()
@@ -757,14 +616,14 @@ def Saladsvalid_input(h, mask):
         raise ValueError('Mask must be [B,1,T]')
     return torch.where(valid,h,torch.zeros_like(h)),valid
 
-def Saladsstatistics(h,out,valid):
+def grn_statistics(h,out,valid):
     with torch.no_grad():
         clean=h.detach();result=out.detach();n=(valid.sum()*h.shape[1]).clamp_min(1)
         return dict(scalars=torch.stack([clean.square().sum().div(n).sqrt(),
             result.square().sum().div(n).sqrt(),
             (result-clean).norm()/clean.norm().clamp_min(1e-30)]).detach())
 
-class SaladsTemporalGRN(nn.Module):
+class TemporalGRN64(nn.Module):
     def __init__(self):
         super().__init__()
         self.gamma=nn.Parameter(torch.zeros(1,64,1))
@@ -773,7 +632,7 @@ class SaladsTemporalGRN(nn.Module):
         self.last_statistics=None
 
     def forward(self,h,mask=None):
-        clean,valid=Saladsvalid_input(h,mask)
+        clean,valid=masked_encoder_input(h,mask)
         if not self.enabled:
             self.last_statistics=None
             return clean
@@ -781,11 +640,11 @@ class SaladsTemporalGRN(nn.Module):
         response=torch.linalg.vector_norm(clean,ord=2,dim=2,keepdim=True)
         normalized=response/(response.mean(dim=1,keepdim=True)+1e-6)
         out=torch.where(valid,clean+self.gamma*(clean*normalized)+self.beta,torch.zeros_like(clean))
-        self.last_statistics=Saladsstatistics(clean,out,valid)
+        self.last_statistics=grn_statistics(clean,out,valid)
         self.last_statistics.update(response=response.detach(),normalized_response=normalized.detach())
         return out
 
-class SaladsReplacementBlock(SharedBiMambaBlock):
+class GRNEncoderBlock64(SharedBiMambaBlock):
     def forward(self,x):
         sequence=self.norm(self.local_frontend(x).transpose(1,2))
         forward=self.mamba(sequence)
@@ -797,13 +656,7 @@ class SaladsReplacementBlock(SharedBiMambaBlock):
 
 import sys
 
-from pathlib import Path
-
-import torch
-
-from torch import nn
-
-class SaladsPurePatchPath(nn.Module):
+class VideoPatchPath64(nn.Module):
     def __init__(self):
         super().__init__();self.enabled=True;self.last_statistics=[];self.last_features={}
         with torch.random.fork_rng(devices=[]):
@@ -856,17 +709,17 @@ class SaladsPurePatchPath(nn.Module):
         self.last_features={i:v.detach() for i,v in self.last_features.items()}
         return final if feature_layer_indices is None else (final,features)
 
-class SaladsPurePatchEncoder(BiMambaEncoderModule):
+class PatchEncoder64(BiMambaEncoderModule):
     def forward(self,x,feature_layer_indices=None):
         if not self.patch_path.enabled:return super().forward(x,feature_layer_indices)
         return self.patch_path(x,self.layers,feature_layer_indices)
 
-class SaladsPatchVideoModel(BaseDiffusionModel):
+class PatchVideoModel64(BaseDiffusionModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         encoder=self.encoder.encoder
         if len(encoder.layers)!=6:raise ValueError('Expected six original independent blocks')
-        encoder.patch_path=SaladsPurePatchPath();encoder.__class__=SaladsPurePatchEncoder
+        encoder.patch_path=VideoPatchPath64();encoder.__class__=PatchEncoder64
 
     def set_patch_enabled(self,enabled):self.encoder.encoder.patch_path.enabled=bool(enabled)
 
@@ -876,11 +729,7 @@ class SaladsPatchVideoModel(BaseDiffusionModel):
 
 """Pure Patch-Mamba: six Patch-axis G8 LDFs replaced with temporal GRN."""
 
-import torch
-
-SaladsPX4Baseline = SaladsPatchVideoModel
-
-class SaladsGRNVideoModel(SaladsPX4Baseline):
+class GRNVideoModel64(PatchVideoModel64):
     def __init__(self, *args, **kwargs):
         super().__init__(*args, **kwargs)
         with torch.random.fork_rng(devices=[]):
@@ -889,8 +738,8 @@ class SaladsGRNVideoModel(SaladsPX4Baseline):
                 assert layer.residual_groupwise_ldf is not None
                 layer.residual_groupwise_ldf = None
                 layer.mamba_mode = 'bi'
-                layer.replacement = SaladsTemporalGRN()
-                layer.__class__ = SaladsReplacementBlock
+                layer.replacement = TemporalGRN64()
+                layer.__class__ = GRNEncoderBlock64
 
     def get_mechanism_statistics(self):
         decoded = {row['layer']: row for row in super().get_mechanism_statistics()}
@@ -914,28 +763,22 @@ class SaladsGRNVideoModel(SaladsPX4Baseline):
 
 """P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
 
-import numpy as np
-
-import torch
-
 from torch.nn import functional as F
-
-SaladsBaseModel = SaladsGRNVideoModel
 
 from dataset import get_boundary_seq
 
 SaladsLABEL_BASE_DILATIONS=(1,1,1,2,4,8,16,32)
 
-def Saladsvalid_lengths(t,device):
+def salads_valid_lengths(t,device):
     if t<1:raise ValueError('Empty video')
     return (t-torch.arange(0,t,4,device=device)).clamp_max(4).float()
 
-def Saladspool_condition(x):
-    t=x.shape[-1];weights=Saladsvalid_lengths(t,x.device)
+def salads_pool_condition(x):
+    t=x.shape[-1];weights=salads_valid_lengths(t,x.device)
     padded=F.pad(x,(0,(-t)%4))
     return padded.reshape(x.shape[0],x.shape[1],-1,4).sum(-1)/weights[None,None]
 
-def Saladspatch_targets(event_gt):
+def salads_patch_targets(event_gt):
     if event_gt.shape[0]!=1 or event_gt.shape[1]!=19:raise ValueError('Validated batch1/19-class path required')
     labels=event_gt.argmax(1).detach().cpu().numpy()[0]
     expanded,_=p4(labels)
@@ -948,9 +791,9 @@ def Saladspatch_targets(event_gt):
     labels=torch.from_numpy(compact).long().to(event_gt.device)[None]
     target=F.one_hot(labels,19).permute(0,2,1)
     boundary=torch.from_numpy(boundary).float().to(event_gt.device)[None,None]
-    return target,boundary,Saladsvalid_lengths(event_gt.shape[-1],event_gt.device)
+    return target,boundary,salads_valid_lengths(event_gt.shape[-1],event_gt.device)
 
-def Saladsdecoder_losses(logits,target,boundary,weights,ce,mse,bce):
+def salads_decoder_losses(logits,target,boundary,weights,ce,mse,bce):
     n=logits.shape[-1]
     if n!=target.shape[-1] or n!=len(weights):raise ValueError('Patch supervision length mismatch')
     ce_values=ce(logits.transpose(2,1).contiguous().view(-1,19),target.argmax(1).reshape(-1).long()).reshape(1,n)
@@ -969,17 +812,17 @@ class SaladsPatchLabelDecoder(DecoderModel):
     def prepare_condition(self,x):
         if self._cache_enabled:
             if self.training or torch.is_grad_enabled():raise RuntimeError('DDIM-only condition cache')
-            if self._condition_cache is None:self._condition_cache=(x,Saladspool_condition(x))
+            if self._condition_cache is None:self._condition_cache=(x,salads_pool_condition(x))
             elif self._condition_cache[0] is not x:raise RuntimeError('Condition changed during DDIM')
             return self._condition_cache[1]
-        return Saladspool_condition(x)
+        return salads_pool_condition(x)
 
     def forward(self,x,t,event):
         condition=self.prepare_condition(x)
         if condition.shape[-1]!=event.shape[-1]:raise ValueError('Frame condition/Patch state alignment failure')
         return super().forward(condition,t,event)
 
-class SaladsPatchDiffusionModel(SaladsBaseModel):
+class SaladsPatchDiffusionModel(GRNVideoModel64):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         if self.num_classes!=19:raise ValueError('Fixed 50Salads/19-class experiment')
@@ -1004,12 +847,12 @@ class SaladsPatchDiffusionModel(SaladsBaseModel):
         encoder_out,backbone_feats=self.encoder(video_feats,get_features=True)
         encoder_ce_loss=encoder_ce_criterion(encoder_out.transpose(2,1).contiguous().view(-1,self.num_classes),torch.argmax(event_gt,dim=1).view(-1).long()).mean()
         encoder_mse_loss=torch.clamp(encoder_mse_criterion(F.log_softmax(encoder_out[:,:,1:],dim=1),F.log_softmax(encoder_out.detach()[:,:,:-1],dim=1)),min=0,max=16).mean()
-        target,patch_boundary,weights=Saladspatch_targets(event_gt)
+        target,patch_boundary,weights=salads_patch_targets(event_gt)
         event_diffused,noise,t=self.prepare_targets(target)
         # Mask frame-wise conditions before pooling; diffusion states and decoder
         # supervision are constructed on the label-patch axis.
         event_out=self.forward(backbone_feats,t,event_diffused,event_gt,boundary_gt)
-        terms=Saladsdecoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion)
+        terms=salads_decoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion)
         self.last_patch_supervision=dict(frame_length=event_gt.shape[-1],patch_length=target.shape[-1],tail_length=int(weights[-1].item()),ce_denominator=float(weights.sum().item()),adjacent_denominator=float(weights[1:].sum().item()),boundary_sigma=.625,noise_shape=list(noise.shape),losses={k:float(v.detach()) for k,v in terms.items()})
         return dict(encoder_ce_loss=encoder_ce_loss,encoder_mse_loss=encoder_mse_loss,encoder_boundary_loss=torch.tensor(0,device=self.device),**terms)
 
@@ -1050,12 +893,6 @@ class SaladsPatchDiffusionModel(SaladsBaseModel):
 
 import os
 
-import torch
-
-from torch import nn
-
-from torch.nn import functional as F
-
 from einops import rearrange
 
 from mamba_ssm.modules.mamba_origin import Mamba
@@ -1064,11 +901,9 @@ from mamba_ssm.ops.selective_scan_interface import selective_scan_fn
 
 from causal_conv1d import causal_conv1d_fn
 
-SaladsP4Base = SaladsPatchDiffusionModel
+DECODER_CALLS={'decoder_scan24':0,'conditioned_scan':0}
 
-SaladsCALLS={'decoder_scan24':0,'conditioned_scan':0}
-
-def Saladsscan(m,hidden,delta_add=None):
+def mamba_scan(m,hidden,delta_add=None):
     b,l,_=hidden.shape
     xz=F.linear(hidden,m.in_proj.weight,m.in_proj.bias).transpose(1,2)
     x,z=xz.chunk(2,dim=1)
@@ -1084,11 +919,11 @@ def Saladsscan(m,hidden,delta_add=None):
     C=rearrange(C,'(b l) s -> b s l',b=b,l=l).contiguous()
     y=selective_scan_fn(x,dt,-torch.exp(m.A_log.float()),B,C,m.D.float(),z=z,
                         delta_bias=m.dt_proj.bias.float(),delta_softplus=True,return_last_state=False)
-    SaladsCALLS['decoder_scan24']+=1
-    if delta_add is not None:SaladsCALLS['conditioned_scan']+=1
+    DECODER_CALLS['decoder_scan24']+=1
+    if delta_add is not None:DECODER_CALLS['conditioned_scan']+=1
     return m.out_proj(y.transpose(1,2))
 
-class SaladsMambaCALayer(MixedConvAttentionLayerV2):
+class ParallelMambaCALayer(MixedConvAttentionLayerV2):
     def forward(self,x,x_cross):
         xd=self.dropout(x);cd=self.dropout(x_cross)
         s=self.mamba_ln(xd.transpose(1,2))
@@ -1096,8 +931,8 @@ class SaladsMambaCALayer(MixedConvAttentionLayerV2):
         if hasattr(self,'condition_projection'):
             add=(.2*torch.tanh(self.delta_gate))*self.condition_projection(
                 F.layer_norm(cd.transpose(1,2),(128,),eps=1e-5)).transpose(1,2)
-        fw=Saladsscan(self.mamba,s,add)
-        bw=Saladsscan(self.mamba,s.flip(1),None if add is None else add.flip(-1)).flip(1)
+        fw=mamba_scan(self.mamba,s,add)
+        bw=mamba_scan(self.mamba,s.flip(1),None if add is None else add.flip(-1)).flip(1)
         u=self.mamba_fusion(torch.cat([fw,bw],-1)).transpose(1,2)
         if add is not None:
             # Detached values from this forward only; no additional Scan.
@@ -1106,12 +941,12 @@ class SaladsMambaCALayer(MixedConvAttentionLayerV2):
                 'correction_max':add.detach().abs().max()}
         return x+self.ffn_block(self.norm(u+self.attention(xd,cd)))
 
-class SaladsParallelDiffusionModel(SaladsP4Base):
+class SaladsParallelDiffusionModel(SaladsPatchDiffusionModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.decoder.module.layers=nn.ModuleList(list(self.decoder.module.layers)[:4])
         for i,(layer,d) in enumerate(zip(self.decoder.module.layers,[1,1,2,4])):
-            layer.__class__=SaladsMambaCALayer
+            layer.__class__=ParallelMambaCALayer
             del layer.conv_block
             layer.dilation=d;layer.padding=3*d;layer.attn_indices=None
             with torch.random.fork_rng(devices=[]):
@@ -1141,96 +976,27 @@ class SaladsParallelDiffusionModel(SaladsP4Base):
 
 """Original initialization and parameter-free channel normalization before logits."""
 
-from torch import nn
-
-SaladsOriginal = SaladsParallelDiffusionModel
-
-class SaladsPatchChannelNorm(nn.Module):
+class PatchChannelNorm(nn.Module):
     def __init__(self,channels):
         super().__init__();self.ln=nn.LayerNorm(channels,eps=1e-5,elementwise_affine=False)
     def forward(self,x):return self.ln(x.transpose(1,2)).transpose(1,2)
 
-class SaladsASDiffusionModel(SaladsOriginal):
+class SaladsDiffusionModel(SaladsParallelDiffusionModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        self.decoder.head_norm=SaladsPatchChannelNorm(args[1]['num_f_maps'])
+        self.decoder.head_norm=PatchChannelNorm(args[1]['num_f_maps'])
         self.decoder.conv_out.register_forward_pre_hook(self._head_input)
     def _head_input(self,module,args):return (self.decoder.head_norm(args[0]),)
 
-
-# gtea model construction and supervision
-
 """Formal dataset model, preserving construction order and checkpoint keys."""
-
-import torch
-
-from torch import nn
 
 """Video patch embedding, six encoder blocks, and overlap-add feature recovery."""
 
-import sys
-
-from pathlib import Path
-
-import torch
-
-from torch import nn
-
 """Pure Patch-Mamba: six Patch-axis G8 LDFs replaced with temporal GRN."""
-
-import torch
-
-GTEAPX4Baseline = SaladsPatchVideoModel
-
-class GTEAGRNVideoModel(GTEAPX4Baseline):
-    def __init__(self, *args, **kwargs):
-        super().__init__(*args, **kwargs)
-        with torch.random.fork_rng(devices=[]):
-            torch.random.default_generator.manual_seed(420085)
-            for layer in self.encoder.encoder.layers:
-                assert layer.residual_groupwise_ldf is not None
-                layer.residual_groupwise_ldf = None
-                layer.mamba_mode = 'bi'
-                layer.replacement = SaladsTemporalGRN()
-                layer.__class__ = SaladsReplacementBlock
-
-    def get_mechanism_statistics(self):
-        decoded = {row['layer']: row for row in super().get_mechanism_statistics()}
-        rows = []
-        for i, layer in enumerate(self.encoder.encoder.layers):
-            module = layer.replacement
-            stats = module.last_statistics
-            if stats is None:
-                continue
-            row = dict(layer=i+1, kind='patch_grn',
-                       relative_correction=float(stats['scalars'][2]),
-                       gamma=module.gamma.detach().flatten().cpu().tolist(),
-                       beta=module.beta.detach().flatten().cpu().tolist(),
-                       response=stats['response'].flatten().cpu().tolist(),
-                       normalized_response=stats['normalized_response'].flatten().cpu().tolist(),
-                       **dict(zip(['grn_input_rms','grn_output_rms','grn_relative_correction_norm'],
-                                  stats['scalars'].cpu().tolist())))
-            row.update(decoded.get(i+1, {}))
-            rows.append(row)
-        return rows
 
 """P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
 
-import numpy as np
-
-import torch
-
-from torch.nn import functional as F
-
-GTEABaseModel = GTEAGRNVideoModel
-
-from dataset import get_boundary_seq
-
-from scipy.ndimage import gaussian_filter1d
-
 import json,os
-
-from pathlib import Path
 
 GTEASPEC=json.loads((Path(__file__).parent/'profiles/gtea/experiment.json').read_text())
 
@@ -1240,7 +1006,7 @@ GTEAPATCH_SIZE=4 if GTEACOMPAT else GTEASPEC['decoder_label_patch_size']
 
 GTEAPATCH_SIGMA=.25 if GTEACOMPAT else GTEASPEC['decoder_patch_boundary_sigma']
 
-def GTEAvote(labels):
+def gtea_vote(labels):
     if GTEAPATCH_SIZE==4:return p4(labels)
     if GTEAPATCH_SIZE!=2:raise ValueError('Only P2 or P4 supported')
     out=np.empty_like(labels)
@@ -1251,19 +1017,19 @@ def GTEAvote(labels):
 
 GTEALABEL_BASE_DILATIONS=(1,1,1,2,4,8,16,32)
 
-def GTEAvalid_lengths(t,device):
+def gtea_valid_lengths(t,device):
     if t<1:raise ValueError('Empty video')
     return (t-torch.arange(0,t,GTEAPATCH_SIZE,device=device)).clamp_max(GTEAPATCH_SIZE).float()
 
-def GTEApool_condition(x):
-    t=x.shape[-1];weights=GTEAvalid_lengths(t,x.device)
+def gtea_pool_condition(x):
+    t=x.shape[-1];weights=gtea_valid_lengths(t,x.device)
     padded=F.pad(x,(0,(-t)%GTEAPATCH_SIZE))
     return padded.reshape(x.shape[0],x.shape[1],-1,GTEAPATCH_SIZE).sum(-1)/weights[None,None]
 
-def GTEApatch_targets(event_gt):
+def gtea_patch_targets(event_gt):
     if event_gt.shape[0]!=1 or event_gt.shape[1]!=11:raise ValueError('Validated GTEA batch1/11-class path required')
     labels=event_gt.argmax(1).detach().cpu().numpy()[0]
-    expanded,_=GTEAvote(labels)
+    expanded,_=gtea_vote(labels)
     compact=expanded[::GTEAPATCH_SIZE].copy()
     # Boundary targets use floating-point labels; a constant-class sequence
     # is objectively boundary-free and avoids its min(empty)/division by zero.
@@ -1273,9 +1039,9 @@ def GTEApatch_targets(event_gt):
     labels=torch.from_numpy(compact).long().to(event_gt.device)[None]
     target=F.one_hot(labels,event_gt.shape[1]).permute(0,2,1)
     boundary=torch.from_numpy(boundary).float().to(event_gt.device)[None,None]
-    return target,boundary,GTEAvalid_lengths(event_gt.shape[-1],event_gt.device)
+    return target,boundary,gtea_valid_lengths(event_gt.shape[-1],event_gt.device)
 
-def GTEAdecoder_losses(logits,target,boundary,weights,ce,mse,bce):
+def gtea_decoder_losses(logits,target,boundary,weights,ce,mse,bce):
     n=logits.shape[-1]
     if n!=target.shape[-1] or n!=len(weights):raise ValueError('Patch supervision length mismatch')
     ce_values=ce(logits.transpose(2,1).contiguous().view(-1,logits.shape[1]),target.argmax(1).reshape(-1).long()).reshape(1,n)
@@ -1294,17 +1060,17 @@ class GTEAPatchLabelDecoder(DecoderModel):
     def prepare_condition(self,x):
         if self._cache_enabled:
             if self.training or torch.is_grad_enabled():raise RuntimeError('DDIM-only condition cache')
-            if self._condition_cache is None:self._condition_cache=(x,GTEApool_condition(x))
+            if self._condition_cache is None:self._condition_cache=(x,gtea_pool_condition(x))
             elif self._condition_cache[0] is not x:raise RuntimeError('Condition changed during DDIM')
             return self._condition_cache[1]
-        return GTEApool_condition(x)
+        return gtea_pool_condition(x)
 
     def forward(self,x,t,event):
         condition=self.prepare_condition(x)
         if condition.shape[-1]!=event.shape[-1]:raise ValueError('Frame condition/Patch state alignment failure')
         return super().forward(condition,t,event)
 
-class GTEAPatchDiffusionModel(GTEABaseModel):
+class GTEAPatchDiffusionModel(GRNVideoModel64):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         if self.num_classes!=11:raise ValueError('Fixed GTEA/11-class experiment')
@@ -1334,12 +1100,12 @@ class GTEAPatchDiffusionModel(GTEABaseModel):
         soft_event_gt=torch.from_numpy(soft_event_gt).to(self.device)
         encoder_ce_loss=(-soft_event_gt*F.log_softmax(encoder_out,1)).sum(0).sum(0).mean()
         encoder_mse_loss=torch.clamp(encoder_mse_criterion(F.log_softmax(encoder_out[:,:,1:],dim=1),F.log_softmax(encoder_out.detach()[:,:,:-1],dim=1)),min=0,max=16).mean()
-        target,patch_boundary,weights=GTEApatch_targets(event_gt)
+        target,patch_boundary,weights=gtea_patch_targets(event_gt)
         event_diffused,noise,t=self.prepare_targets(target)
         # Mask frame-wise conditions before pooling; diffusion states and decoder
         # supervision are constructed on the label-patch axis.
         event_out=self.forward(backbone_feats,t,event_diffused,event_gt,boundary_gt)
-        terms=GTEAdecoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion)
+        terms=gtea_decoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion)
         self.last_patch_supervision=dict(frame_length=event_gt.shape[-1],patch_length=target.shape[-1],tail_length=int(weights[-1].item()),ce_denominator=float(weights.sum().item()),adjacent_denominator=float(weights[1:].sum().item()),boundary_sigma=GTEAPATCH_SIGMA,noise_shape=list(noise.shape),losses={k:float(v.detach()) for k,v in terms.items()})
         return dict(encoder_ce_loss=encoder_ce_loss,encoder_mse_loss=encoder_mse_loss,encoder_boundary_loss=torch.tensor(0,device=self.device),**terms)
 
@@ -1378,27 +1144,7 @@ class GTEAPatchDiffusionModel(GTEABaseModel):
 
 """6-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
 
-import os
-
-import torch
-
-from torch import nn
-
-from torch.nn import functional as F
-
-from einops import rearrange
-
-from mamba_ssm.modules.mamba_origin import Mamba
-
-from mamba_ssm.ops.selective_scan_interface import selective_scan_fn
-
-from causal_conv1d import causal_conv1d_fn
-
-GTEAP4Base = GTEAPatchDiffusionModel
-
 import json
-
-from pathlib import Path
 
 GTEASPEC=json.loads((Path(__file__).parent/'profiles/gtea/experiment.json').read_text())
 
@@ -1406,52 +1152,12 @@ GTEADEPTH=4 if os.environ.get('M1_CHECK_BASELINE')=='1' else GTEASPEC['decoder_l
 
 GTEADECODER_DILATIONS=[1,1,2,4,8,16][:GTEADEPTH]
 
-GTEACALLS={'decoder_scan24':0,'conditioned_scan':0}
-
-def GTEAscan(m,hidden,delta_add=None):
-    b,l,_=hidden.shape
-    xz=F.linear(hidden,m.in_proj.weight,m.in_proj.bias).transpose(1,2)
-    x,z=xz.chunk(2,dim=1)
-    # Explicit time-contiguous layout selects regular causal-conv backward.
-    x=x.contiguous();z=z.contiguous()
-    assert x.stride(-1)==1
-    x=causal_conv1d_fn(x=x,weight=m.conv1d.weight[:,0,:],bias=m.conv1d.bias,activation='silu')
-    dbl=m.x_proj(rearrange(x,'b d l -> (b l) d'))
-    dt,B,C=torch.split(dbl,[m.dt_rank,m.d_state,m.d_state],dim=-1)
-    dt=rearrange(F.linear(dt,m.dt_proj.weight),'(b l) d -> b d l',b=b,l=l).contiguous()
-    if delta_add is not None:dt=dt+delta_add
-    B=rearrange(B,'(b l) s -> b s l',b=b,l=l).contiguous()
-    C=rearrange(C,'(b l) s -> b s l',b=b,l=l).contiguous()
-    y=selective_scan_fn(x,dt,-torch.exp(m.A_log.float()),B,C,m.D.float(),z=z,
-                        delta_bias=m.dt_proj.bias.float(),delta_softplus=True,return_last_state=False)
-    GTEACALLS['decoder_scan24']+=1
-    if delta_add is not None:GTEACALLS['conditioned_scan']+=1
-    return m.out_proj(y.transpose(1,2))
-
-class GTEAMambaCALayer(MixedConvAttentionLayerV2):
-    def forward(self,x,x_cross):
-        xd=self.dropout(x);cd=self.dropout(x_cross)
-        s=self.mamba_ln(xd.transpose(1,2))
-        add=None
-        if hasattr(self,'condition_projection'):
-            add=(.2*torch.tanh(self.delta_gate))*self.condition_projection(
-                F.layer_norm(cd.transpose(1,2),(128,),eps=1e-5)).transpose(1,2)
-        fw=GTEAscan(self.mamba,s,add)
-        bw=GTEAscan(self.mamba,s.flip(1),None if add is None else add.flip(-1)).flip(1)
-        u=self.mamba_fusion(torch.cat([fw,bw],-1)).transpose(1,2)
-        if add is not None:
-            # Detached values from this forward only; no additional Scan.
-            self.delta_statistics={'gate':self.delta_gate.detach(),
-                'correction_rms':add.detach().square().mean().sqrt(),
-                'correction_max':add.detach().abs().max()}
-        return x+self.ffn_block(self.norm(u+self.attention(xd,cd)))
-
-class GTEAParallelDiffusionModel(GTEAP4Base):
+class GTEAParallelDiffusionModel(GTEAPatchDiffusionModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         self.decoder.module.layers=nn.ModuleList(list(self.decoder.module.layers)[:GTEADEPTH])
         for i,(layer,d) in enumerate(zip(self.decoder.module.layers,GTEADECODER_DILATIONS)):
-            layer.__class__=GTEAMambaCALayer
+            layer.__class__=ParallelMambaCALayer
             del layer.conv_block
             layer.dilation=d;layer.padding=(layer.kernel_size//2)*d;layer.attn_indices=None
             with torch.random.fork_rng(devices=[]):
@@ -1481,25 +1187,14 @@ class GTEAParallelDiffusionModel(GTEAP4Base):
 
 """Original initialization and parameter-free channel normalization before logits."""
 
-from torch import nn
-
-GTEAOriginal = GTEAParallelDiffusionModel
-
-class GTEAASDiffusionModel(GTEAOriginal):
+class GTEADiffusionModel(GTEAParallelDiffusionModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        self.decoder.head_norm=SaladsPatchChannelNorm(args[1]['num_f_maps'])
+        self.decoder.head_norm=PatchChannelNorm(args[1]['num_f_maps'])
         self.decoder.conv_out.register_forward_pre_hook(self._head_input)
     def _head_input(self,module,args):return (self.decoder.head_norm(args[0]),)
 
-
-# breakfast model construction and supervision
-
 """Formal dataset model, preserving construction order and checkpoint keys."""
-
-import torch
-
-from torch import nn
 
 class BreakfastTemporalGRN(nn.Module):
     def __init__(self,channels):
@@ -1517,10 +1212,6 @@ class BreakfastReplacementBlock(SharedBiMambaBlock):
         fw=self.mamba(s);bw=self.mamba(s.flip(1)).flip(1)
         u=self.fusion(torch.cat([fw,bw],-1)).transpose(1,2)
         return x+self.dropout(self.replacement(u))
-
-import torch
-
-from torch import nn
 
 class BreakfastPurePatchPath(nn.Module):
     def __init__(self):
@@ -1559,9 +1250,7 @@ class BreakfastPatchVideoModel(BaseDiffusionModel):
         e.patch_path=BreakfastPurePatchPath();e.__class__=BreakfastPurePatchEncoder
     def get_mechanism_statistics(self):return []
 
-BreakfastBase = BreakfastPatchVideoModel
-
-class BreakfastGRNVideoModel(BreakfastBase):
+class BreakfastGRNVideoModel(BreakfastPatchVideoModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         for layer in self.encoder.encoder.layers:
@@ -1571,21 +1260,9 @@ class BreakfastGRNVideoModel(BreakfastBase):
 
 """P4/S4 label diffusion and supervision with a P8/S4 video encoder."""
 
-import numpy as np
-
-import torch
-
-from torch.nn import functional as F
-
-BreakfastBaseModel = BreakfastGRNVideoModel
-
-from dataset import get_boundary_seq
-
-from scipy.ndimage import gaussian_filter1d
-
 BreakfastLABEL_BASE_DILATIONS=(1,1,1,2,4,8,16,32)
 
-def Breakfastpatch_targets(event_gt):
+def breakfast_patch_targets(event_gt):
     if event_gt.shape[0]!=1 or event_gt.shape[1]!=48:raise ValueError('Breakfast batch1/48-class path required')
     labels=event_gt.argmax(1).detach().cpu().numpy()[0]
     expanded,_=p4(labels)
@@ -1598,9 +1275,9 @@ def Breakfastpatch_targets(event_gt):
     labels=torch.from_numpy(compact).long().to(event_gt.device)[None]
     target=F.one_hot(labels,event_gt.shape[1]).permute(0,2,1)
     boundary=torch.from_numpy(boundary).float().to(event_gt.device)[None,None]
-    return target,boundary,Saladsvalid_lengths(event_gt.shape[-1],event_gt.device)
+    return target,boundary,salads_valid_lengths(event_gt.shape[-1],event_gt.device)
 
-def Breakfastdecoder_losses(logits,target,boundary,weights,ce,mse,bce,soft_target=None):
+def breakfast_decoder_losses(logits,target,boundary,weights,ce,mse,bce,soft_target=None):
     if ce.weight is not None:raise ValueError('Decoder CE must be unweighted')
     n=logits.shape[-1]
     if n!=target.shape[-1] or n!=len(weights):raise ValueError('Patch supervision length mismatch')
@@ -1616,7 +1293,7 @@ def Breakfastdecoder_losses(logits,target,boundary,weights,ce,mse,bce,soft_targe
     loss_boundary=(boundary_elementwise(logits,boundary[:,:,1:])*adjacent[None,None]).sum()/adjacent.sum()
     return dict(decoder_ce_loss=loss_ce,decoder_mse_loss=loss_smooth,decoder_boundary_loss=loss_boundary)
 
-class BreakfastPatchDiffusionModel(BreakfastBaseModel):
+class BreakfastPatchDiffusionModel(BreakfastGRNVideoModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
         if self.num_classes!=48:raise ValueError('Fixed Breakfast/48-class experiment')
@@ -1646,12 +1323,12 @@ class BreakfastPatchDiffusionModel(BreakfastBaseModel):
         soft_event_gt=torch.from_numpy(soft_event_gt).to(self.device)
         encoder_ce_loss=(-soft_event_gt*F.log_softmax(encoder_out,1)).sum(0).sum(0).mean()
         encoder_mse_loss=torch.clamp(encoder_mse_criterion(F.log_softmax(encoder_out[:,:,1:],dim=1),F.log_softmax(encoder_out.detach()[:,:,:-1],dim=1)),min=0,max=16).mean()
-        target,patch_boundary,weights=Breakfastpatch_targets(event_gt)
+        target,patch_boundary,weights=breakfast_patch_targets(event_gt)
         event_diffused,noise,t=self.prepare_targets(target)
         # Mask frame-wise conditions before pooling; diffusion states and decoder
         # supervision are constructed on the label-patch axis.
         event_out=self.forward(backbone_feats,t,event_diffused,event_gt,boundary_gt)
-        terms=Breakfastdecoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion,soft_target=Saladspool_condition(soft_event_gt))
+        terms=breakfast_decoder_losses(event_out,target,patch_boundary,weights,decoder_ce_criterion,decoder_mse_criterion,decoder_boundary_criterion,soft_target=salads_pool_condition(soft_event_gt))
         self.last_patch_supervision=dict(frame_length=event_gt.shape[-1],patch_length=target.shape[-1],tail_length=int(weights[-1].item()),ce_denominator=float(weights.sum().item()),adjacent_denominator=float(weights[1:].sum().item()),boundary_sigma=.75,noise_shape=list(noise.shape),losses={k:float(v.detach()) for k,v in terms.items()})
         return dict(encoder_ce_loss=encoder_ce_loss,encoder_mse_loss=encoder_mse_loss,encoder_boundary_loss=torch.tensor(0,device=self.device),**terms)
 
@@ -1690,71 +1367,13 @@ class BreakfastPatchDiffusionModel(BreakfastBaseModel):
 
 """8-layer P4 denoising decoder with parallel bidirectional Mamba and conditional attention."""
 
-import os
-
-import torch
-
-from torch import nn
-
-from torch.nn import functional as F
-
-from einops import rearrange
-
-from mamba_ssm.modules.mamba_origin import Mamba
-
-from mamba_ssm.ops.selective_scan_interface import selective_scan_fn
-
-from causal_conv1d import causal_conv1d_fn
-
-BreakfastP4Base = BreakfastPatchDiffusionModel
-
-BreakfastCALLS={'decoder_scan24':0,'conditioned_scan':0}
-
-def Breakfastscan(m,hidden,delta_add=None):
-    b,l,_=hidden.shape
-    xz=F.linear(hidden,m.in_proj.weight,m.in_proj.bias).transpose(1,2)
-    x,z=xz.chunk(2,dim=1)
-    # Explicit time-contiguous layout selects regular causal-conv backward.
-    x=x.contiguous();z=z.contiguous()
-    assert x.stride(-1)==1
-    x=causal_conv1d_fn(x=x,weight=m.conv1d.weight[:,0,:],bias=m.conv1d.bias,activation='silu')
-    dbl=m.x_proj(rearrange(x,'b d l -> (b l) d'))
-    dt,B,C=torch.split(dbl,[m.dt_rank,m.d_state,m.d_state],dim=-1)
-    dt=rearrange(F.linear(dt,m.dt_proj.weight),'(b l) d -> b d l',b=b,l=l).contiguous()
-    if delta_add is not None:dt=dt+delta_add
-    B=rearrange(B,'(b l) s -> b s l',b=b,l=l).contiguous()
-    C=rearrange(C,'(b l) s -> b s l',b=b,l=l).contiguous()
-    y=selective_scan_fn(x,dt,-torch.exp(m.A_log.float()),B,C,m.D.float(),z=z,
-                        delta_bias=m.dt_proj.bias.float(),delta_softplus=True,return_last_state=False)
-    BreakfastCALLS['decoder_scan24']+=1
-    if delta_add is not None:BreakfastCALLS['conditioned_scan']+=1
-    return m.out_proj(y.transpose(1,2))
-
-class BreakfastMambaCALayer(MixedConvAttentionLayerV2):
-    def forward(self,x,x_cross):
-        xd=self.dropout(x);cd=self.dropout(x_cross)
-        s=self.mamba_ln(xd.transpose(1,2))
-        add=None
-        if hasattr(self,'condition_projection'):
-            add=(.2*torch.tanh(self.delta_gate))*self.condition_projection(
-                F.layer_norm(cd.transpose(1,2),(128,),eps=1e-5)).transpose(1,2)
-        fw=Breakfastscan(self.mamba,s,add)
-        bw=Breakfastscan(self.mamba,s.flip(1),None if add is None else add.flip(-1)).flip(1)
-        u=self.mamba_fusion(torch.cat([fw,bw],-1)).transpose(1,2)
-        if add is not None:
-            # Detached values from this forward only; no additional Scan.
-            self.delta_statistics={'gate':self.delta_gate.detach(),
-                'correction_rms':add.detach().square().mean().sqrt(),
-                'correction_max':add.detach().abs().max()}
-        return x+self.ffn_block(self.norm(u+self.attention(xd,cd)))
-
-class BreakfastParallelDiffusionModel(BreakfastP4Base):
+class BreakfastParallelDiffusionModel(BreakfastPatchDiffusionModel):
     def __init__(self,*args,**kwargs):
         layers=int(args[2]['decoder_actual_layers'])
         super().__init__(*args,**kwargs)
         self.decoder.module.layers=nn.ModuleList(list(self.decoder.module.layers)[:layers])
         for i,(layer,d) in enumerate(zip(self.decoder.module.layers,[1,1,2,4,8,16,32,64][:layers])):
-            layer.__class__=BreakfastMambaCALayer
+            layer.__class__=ParallelMambaCALayer
             del layer.conv_block
             layer.dilation=d;layer.padding=(layer.kernel_size//2)*d;layer.attn_indices=None
             with torch.random.fork_rng(devices=[]):
@@ -1777,29 +1396,27 @@ class BreakfastParallelDiffusionModel(BreakfastP4Base):
 
 """Original initialization and parameter-free channel normalization before logits."""
 
-from torch import nn
-
-BreakfastOriginal = BreakfastParallelDiffusionModel
-
-class BreakfastASDiffusionModel(BreakfastOriginal):
+class BreakfastDiffusionModel(BreakfastParallelDiffusionModel):
     def __init__(self,*args,**kwargs):
         super().__init__(*args,**kwargs)
-        self.decoder.head_norm=SaladsPatchChannelNorm(args[1]['num_f_maps'])
+        self.decoder.head_norm=PatchChannelNorm(args[1]['num_f_maps'])
         self.decoder.conv_out.register_forward_pre_hook(self._head_input)
     def _head_input(self,module,args):return (self.decoder.head_norm(args[0]),)
 
 ASDiffusionModel = {
-    "50salads": SaladsASDiffusionModel,
-    "gtea": GTEAASDiffusionModel,
-    "breakfast": BreakfastASDiffusionModel,
+    "50salads": SaladsDiffusionModel,
+    "gtea": GTEADiffusionModel,
+    "breakfast": BreakfastDiffusionModel,
 }[DATASET]
+
 pool_condition = {
-    "50salads": Saladspool_condition,
-    "gtea": GTEApool_condition,
-    "breakfast": Saladspool_condition,
+    "50salads": salads_pool_condition,
+    "gtea": gtea_pool_condition,
+    "breakfast": salads_pool_condition,
 }[DATASET]
+
 patch_targets = {
-    "50salads": Saladspatch_targets,
-    "gtea": GTEApatch_targets,
-    "breakfast": Breakfastpatch_targets,
+    "50salads": salads_patch_targets,
+    "gtea": gtea_patch_targets,
+    "breakfast": breakfast_patch_targets,
 }[DATASET]
