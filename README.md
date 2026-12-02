@@ -1,137 +1,136 @@
-# DPM-Diff
+# DPM-Diff: Dual-Granularity Patch-Mamba Diffusion for Temporal Action Segmentation
 
-PyTorch code for DPM-Diff: dual-granularity patch diffusion for temporal action segmentation.
+PyTorch implementation of DPM-Diff.
 
-Video features are encoded as overlapping P8/S4 patches by a Patch-Mamba encoder. A parallel bidirectional Mamba and conditional-attention decoder performs diffusion on non-overlapping P4/S4 action-label patches.
+**Gang Yan, Weiguo Fan, Shixin Cen**
+
+DPM-Diff introduces dual-granularity patch representations and bidirectional Mamba into diffusion-based temporal action segmentation to improve segmentation performance while reducing computational cost.
+
+[![Overall architecture of DPM-Diff](assets/Fig2.png)](assets/Fig2.pdf)
+
+## Results
+
+| Dataset   | F1@10 | F1@25 | F1@50 | Edit | Acc  | Avg  |
+| --------- | ----- | ----- | ----- | ---- | ---- | ---- |
+| 50Salads  | 90.9  | 89.9  | 85.8  | 86.5 | 89.4 | 88.5 |
+| GTEA      | 94.0  | 93.4  | 86.4  | 91.5 | 83.2 | 89.7 |
+| Breakfast | 82.1  | 77.9  | 67.6  | 80.3 | 78.0 | 77.2 |
+
+All results are averaged over five random seeds (41–45) using 25-step DDIM sampling.
 
 ## Setup
 
-- Linux, Python 3.10, PyTorch 2.1.2, CUDA 12.x.
-- A CUDA Toolkit with `nvcc` and a compatible C++ compiler is required.
-- Install [Git LFS](https://git-lfs.com/) to download model weights.
+- Recommended environment: Linux, Python 3.10, PyTorch 2.1.2, and CUDA 12.1.
+- A CUDA Toolkit and a compatible C++ compiler are required to build the CUDA extensions.
+- Install [Git LFS](https://git-lfs.com/) to download pretrained models.
 
 ```bash
 git lfs install
-git clone https://github.com/weiguo-fan/DPM-Diff.git
+GIT_LFS_SKIP_SMUDGE=1 git clone https://github.com/weiguo-fan/DPM-Diff.git
 cd DPM-Diff
 
 conda create -n dpm-diff python=3.10 -y
 conda activate dpm-diff
-python -m pip install torch==2.1.2 --index-url https://download.pytorch.org/whl/cu121
-python -m pip install -r requirements.txt
+
+pip install torch==2.1.2 --index-url https://download.pytorch.org/whl/cu121
+pip install -r requirements.txt
+
 MAX_JOBS=4 python kernels/install.py
 ```
 
-The default CUDA architecture is `8.6` (RTX A6000). Set `TORCH_CUDA_ARCH_LIST` before building for another GPU; `MAX_JOBS` controls compiler parallelism. If the system compiler is newer than the CUDA Toolkit supports, select a compatible compiler, for example:
-
-```bash
-CC=gcc-12 CXX=g++-12 python kernels/install.py
-```
+The default CUDA architecture is `8.6` (RTX A6000). For other GPUs, set `TORCH_CUDA_ARCH_LIST` before building the extensions.
 
 ## Data
 
-Download the I3D features and annotations from [Zenodo](https://zenodo.org/records/3625992) or [MEGA](https://mega.nz/#!O6wXlSTS!wcEoDT4Ctq5HRq_hV-aWeVF1_JB3cacQBQqOLjCIbc8), as linked by [DiffAct](https://github.com/Finspire13/DiffAct#data). These packages are provided by [MS-TCN](https://github.com/yabufarha/ms-tcn) and [ASFormer](https://github.com/ChinaYi/ASFormer). Keep the original class mappings and train/test splits.
+Download the I3D features and annotations for 50Salads, GTEA, and Breakfast provided by [MS-TCN](https://github.com/yabufarha/ms-tcn) and [ASFormer](https://github.com/ChinaYi/ASFormer):
+
+[Download from MEGA](https://mega.nz/#!O6wXlSTS!wcEoDT4Ctq5HRq_hV-aWeVF1_JB3cacQBQqOLjCIbc8) | [Download from Zenodo](https://zenodo.org/records/3625992)
+
+Extract the downloaded data into the `datasets` directory:
 
 ```text
-datasets/
-├── 50salads/
-│   ├── features/
-│   ├── groundTruth/
-│   ├── mapping.txt
-│   └── splits/
-├── gtea/
-│   ├── features/
-│   ├── groundTruth/
-│   ├── mapping.txt
-│   └── splits/
-└── breakfast/
-    ├── features/
-    ├── groundTruth/
-    ├── mapping.txt
-    └── splits/
+DPM-Diff/
+└── datasets/
+    ├── 50salads/
+    ├── gtea/
+    └── breakfast/
 ```
 
-Features are stored as `features/<video>.npy` with 2048 channels. Ground-truth labels are in `groundTruth/<video>.txt`; split lists are named `train.splitN.bundle` and `test.splitN.bundle`. Use `--data-root PATH` to specify the parent directory of the three datasets.
+Each dataset should contain `features/`, `groundTruth/`, `splits/`, and `mapping.txt`.
 
-## Pretrained models
+## Pretrained Models
 
-The repository provides 65 models for seeds 41–45: 25 for 50Salads, 20 for GTEA, and 20 for Breakfast. The complete download is approximately 1.05 GB.
+We provide 65 pretrained models covering all cross-validation splits of the three datasets with five random seeds.
+
+| Dataset   | Splits | Seeds | Models |
+| --------- | ------ | ----- | ------ |
+| 50Salads  | 5      | 5     | 25     |
+| GTEA      | 4      | 5     | 20     |
+| Breakfast | 4      | 5     | 20     |
+
+Download all pretrained models (approximately 1.05 GB):
 
 ```bash
 git lfs pull
-python verify_archive.py
 ```
 
-Weights follow `trained_models/seed42/50salads/S1.model`. See the [checkpoint table](trained_models/README.md) for selected epochs and the [model index](trained_models/index.json) for configurations and results.
-
-To download and verify only one group:
+Alternatively, download models for a specific dataset and seed:
 
 ```bash
 git lfs pull --include="trained_models/seed42/gtea/*.model"
-python verify_archive.py --dataset gtea --seed 42
 ```
 
-`python verify_archive.py --metadata-only` checks configurations and the model index without requiring weights or CUDA.
+See [Pretrained Models](trained_models/README.md) for checkpoint details and [Model Index](trained_models/index.json) for the corresponding configurations and evaluation results.
 
 ## Evaluation
 
-Run a complete test split using the matching pretrained model:
+Evaluate pretrained models using:
 
 ```bash
-python evaluate.py --dataset 50salads --seed 42 --split 1 --device 0
-python evaluate.py --dataset gtea --seed 42 --split 1 --device 0
-python evaluate.py --dataset breakfast --seed 42 --split 1 --device 0
+# 50Salads
+python evaluate.py --dataset 50salads --seed 42 --split 1 --data-root datasets --device 0
+
+# GTEA
+python evaluate.py --dataset gtea --seed 42 --split 1 --data-root datasets --device 0
+
+# Breakfast
+python evaluate.py --dataset breakfast --seed 42 --split 1 --data-root datasets --device 0
 ```
 
-Use `--weights PATH` for an explicitly supplied checkpoint, or `--video-index N` to evaluate one video at its original test-list index. Predictions and metrics are written to `runs/eval/seed{seed}/{dataset}/S{split}/`. Change the output root with `--output-dir PATH`.
-
-| Dataset | Encoder layers × channels | Condition layers | Decoder layers × channels | Evaluation |
-| :--- | :--- | :--- | :--- | :--- |
-| 50Salads | 6 × 64 | L4, L6 | 4 × 24 | SR8, eight offsets, Median30 |
-| GTEA | 6 × 64 | L4, L6 | 6 × 24 | SR1, purge3 |
-| Breakfast | 8 × 256 | L4, L6, L8 | 8 × 128 | SR1, Median15 |
-
-All models use 25-step DDIM sampling. Dataset-specific supervision, prediction restoration, and metrics are implemented in the corresponding engines.
+The corresponding pretrained model is loaded automatically. To evaluate a custom checkpoint, specify `--weights PATH`.
 
 ## Training
 
-Train each split from scratch. For example:
+Train DPM-Diff from scratch using:
 
 ```bash
-python train.py --dataset 50salads --seed 42 --split 1 --device 0 2>&1 | tee S1.log
+python train.py --dataset 50salads --seed 42 --split 1 --data-root datasets --device 0 2>&1 | tee S1.log
 ```
 
-Available datasets are `50salads`, `gtea`, and `breakfast`; seeds are 41–45. 50Salads has five splits; the other datasets have four. Training outputs are saved below `runs/train/seed{seed}/{dataset}/S{split}/`.
+- `--dataset`: `50salads`, `gtea`, or `breakfast`.
+- `--seed`: 41–45.
+- `--split`: 1–5 for 50Salads and 1–4 for GTEA and Breakfast.
 
-After all splits finish, summarize their logs in split order:
+Training configurations are available in `configs/`. Training automatically resumes from a compatible checkpoint if one exists in the output directory. Use a new `--output-dir` for a fresh run.
+
+After training all splits, summarize the cross-validation results:
 
 ```bash
 python summarize.py --dataset 50salads --seed 42 --logs S1.log S2.log S3.log S4.log S5.log
 ```
 
-The logs must cover the complete evaluation schedule. One common epoch is selected by mean Avg, then F1@50, then the earlier epoch. Avg is the mean of F1@10, F1@25, F1@50, Edit, and Acc. Fold standard deviations use `ddof=0`.
+For each dataset and seed, a common epoch is selected across all folds according to Avg, followed by F1@50 and the earlier epoch in case of ties. Avg is the mean of F1@10, F1@25, F1@50, Edit, and Acc.
 
-To display pretrained model results without running evaluation:
+To display the archived results of pretrained models without running inference:
 
 ```bash
-python summarize.py --dataset breakfast --seed 42
+python summarize.py --dataset 50salads --seed 42
 ```
-
-To limit a training run, add `--epochs 1` to complete E0 only. Omitting this option uses the formal training budget.
-
-## Code structure
-
-- `configs/`: dataset, seed, and split settings.
-- `engines/<dataset>/`: model definitions, data loading, training, diffusion sampling, and scoring.
-- `kernels/`: CUDA sources and build scripts.
-- `trained_models/`: model weights and metadata.
-
-Within each engine, `px4_model.py` implements the video-patch path, `mamba_decoder_model.py` implements the parallel denoising blocks, and `patch_label_model.py` handles label patches and diffusion. The top-level scripts are the supported training and evaluation entrypoints.
 
 ## Acknowledgements
 
-This code builds on [DiffAct](https://github.com/Finspire13/DiffAct), [Mamba](https://github.com/state-spaces/mamba), and [causal-conv1d](https://github.com/Dao-AILab/causal-conv1d). Their license notices are retained in `licenses/` and the third-party directories.
+Our implementation is based on [DiffAct](https://github.com/Finspire13/DiffAct), [Mamba](https://github.com/state-spaces/mamba), and [causal-conv1d](https://github.com/Dao-AILab/causal-conv1d). We thank the authors for making their code publicly available.
 
 ## License
 
-A license for the new DPM-Diff code and model weights has not yet been specified.
+Third-party license notices are retained in the corresponding directories. A release license for the new DPM-Diff code and pretrained models has not yet been specified.

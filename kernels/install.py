@@ -39,11 +39,10 @@ def main():
                     "import selective_scan_cuda, selective_scan_private_cuda, causal_conv1d_cuda",
                     str(out)], check=True)
     for name, binary in binaries.items():
-        for dataset in ("50salads", "gtea", "breakfast"):
-            for existing in (ROOT / "engines" / dataset).glob(f"{name}*.so"):
-                if existing.name != binary.name:
-                    raise RuntimeError(f"Remove incompatible extension first: {existing}")
-            shutil.copy2(binary, ROOT / "engines" / dataset / binary.name)
+        for existing in (ROOT / "dpm_diff").glob(f"{name}*.so"):
+            if existing.name != binary.name:
+                raise RuntimeError(f"Remove incompatible extension first: {existing}")
+        shutil.copy2(binary, ROOT / "dpm_diff" / binary.name)
     print("Installed Selective Scan, deterministic Scan backward, and causal-conv1d extensions")
 
 if __name__ == "__main__":
